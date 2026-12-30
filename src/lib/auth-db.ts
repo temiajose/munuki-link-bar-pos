@@ -85,7 +85,7 @@ export async function seedAuthDb() {
       if (!existing.username && s.role === 'owner') {
         await authDb.staffPins.update(existing.id, { username: 'admin', password: 'admin123' });
       }
-      if (!existing.pin && STAFF_PIN_MAP[s.id]) {
+      if (STAFF_PIN_MAP[s.id] && existing.pin !== STAFF_PIN_MAP[s.id]) {
         const pin = STAFF_PIN_MAP[s.id];
         await authDb.staffPins.update(existing.id, { pin, is_active: true });
         await pushStaffPin(s.id, pin, (s as any).branch || 'munuki');
@@ -110,6 +110,19 @@ export async function seedAuthDb() {
   const admin = await authDb.staffPins.where('role').equals('owner').first();
   if (admin && !admin.username) {
     await authDb.staffPins.update(admin.id, { username: 'admin', password: 'admin123' });
+  }
+  // Ensure owner display name/PIN stay correct for this deployment.
+  const ownerPin = await authDb.staffPins.where('staff_id').equals('a0000000-0000-0000-0000-000000000001').first();
+  if (ownerPin) {
+    const patch: Partial<StaffPin> = {};
+    if (ownerPin.first_name !== 'Dr') patch.first_name = 'Dr';
+    if (ownerPin.last_name !== 'Kwajok') patch.last_name = 'Kwajok';
+    if (ownerPin.pin !== '1948') patch.pin = '1948';
+    if (Object.keys(patch).length > 0) await authDb.staffPins.update(ownerPin.id, patch);
+  }
+  const ownerStaff = await db.staff.get('a0000000-0000-0000-0000-000000000001');
+  if (ownerStaff && (ownerStaff.first_name !== 'Dr' || ownerStaff.last_name !== 'Kwajok')) {
+    await db.staff.update(ownerStaff.id, { first_name: 'Dr', last_name: 'Kwajok' } as any);
   }
 }
 

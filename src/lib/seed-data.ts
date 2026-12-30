@@ -408,7 +408,7 @@ export async function seedLocalData() {
   ]);
 
   await db.staff.bulkAdd([
-    { id: 'a0000000-0000-0000-0000-000000000001', first_name: 'Admin', last_name: '', role: 'owner', phone: '', email: '', hire_date: '2026-01-01', salary: 0, is_active: true, created_at: new Date().toISOString() },
+    { id: 'a0000000-0000-0000-0000-000000000001', first_name: 'Dr', last_name: 'Kwajok', role: 'owner', phone: '', email: '', hire_date: '2026-01-01', salary: 0, is_active: true, created_at: new Date().toISOString() },
     { id: 'a0000000-0000-0000-0000-000000000002', first_name: 'Yom', last_name: '', role: 'attendant', phone: '+211915747474', email: 'yom@munuki-link-bar.online', hire_date: '2024-03-20', salary: 300000, is_active: true, created_at: new Date().toISOString() },
     { id: 'a0000000-0000-0000-0000-000000000004', first_name: 'Achot', last_name: '', role: 'attendant', phone: '+211929420661', email: 'achot@munuki-link-bar.online', hire_date: '2025-01-05', salary: 200000, is_active: true, created_at: new Date().toISOString() },
   ]);
