@@ -12,9 +12,9 @@ const DEFAULT_STAFF = [
 ];
 
 const DEFAULT_PINS = [
-  { id: 'auth-a0000000-0000-0000-0000-000000000001', staff_id: DEFAULT_OWNER_ID, pin: '1948', first_name: 'Dr', last_name: 'Kwajok', role: 'owner', username: 'admin', password: 'admin123', is_active: true, branch: 'munuki' },
-  { id: 'auth-a0000000-0000-0000-0000-000000000002', staff_id: 'a0000000-0000-0000-0000-000000000002', pin: '5184', first_name: 'Yom', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
-  { id: 'auth-a0000000-0000-0000-0000-000000000004', staff_id: 'a0000000-0000-0000-0000-000000000004', pin: '2741', first_name: 'Achot', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
+  { id: 'b0000000-0000-0000-0000-000000000001', staff_id: DEFAULT_OWNER_ID, pin: '1948', first_name: 'Dr', last_name: 'Kwajok', role: 'owner', username: 'admin', password: 'admin123', is_active: true, branch: 'munuki' },
+  { id: 'b0000000-0000-0000-0000-000000000002', staff_id: 'a0000000-0000-0000-0000-000000000002', pin: '5184', first_name: 'Yom', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
+  { id: 'b0000000-0000-0000-0000-000000000004', staff_id: 'a0000000-0000-0000-0000-000000000004', pin: '2741', first_name: 'Achot', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
 ];
 
 async function seedDefaults() {
@@ -28,12 +28,19 @@ async function seedDefaults() {
     );
   }
   for (const p of DEFAULT_PINS) {
-    await sql.query(
-      `INSERT INTO staff_pins (id, staff_id, pin, first_name, last_name, role, username, password, is_active, branch)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-       ON CONFLICT (id) DO UPDATE SET pin=EXCLUDED.pin, first_name=EXCLUDED.first_name, last_name=EXCLUDED.last_name, role=EXCLUDED.role, username=EXCLUDED.username, password=EXCLUDED.password, is_active=true, branch='munuki'`,
-      [p.id, p.staff_id, p.pin, p.first_name, p.last_name, p.role, p.username, p.password, p.is_active, p.branch]
-    );
+    const existing = await sql.query(`SELECT id FROM staff_pins WHERE staff_id = $1 LIMIT 1`, [p.staff_id]) as any[];
+    if (existing[0]?.id) {
+      await sql.query(
+        `UPDATE staff_pins SET pin=$1, first_name=$2, last_name=$3, role=$4, username=$5, password=$6, is_active=true, branch='munuki' WHERE staff_id=$7`,
+        [p.pin, p.first_name, p.last_name, p.role, p.username, p.password, p.staff_id]
+      );
+    } else {
+      await sql.query(
+        `INSERT INTO staff_pins (id, staff_id, pin, first_name, last_name, role, username, password, is_active, branch)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [p.id, p.staff_id, p.pin, p.first_name, p.last_name, p.role, p.username, p.password, p.is_active, p.branch]
+      );
+    }
   }
 }
 

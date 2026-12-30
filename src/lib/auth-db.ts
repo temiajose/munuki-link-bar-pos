@@ -34,7 +34,7 @@ export async function setStaffPin(input: any, maybePin?: string): Promise<void> 
     await (supabase.from('staff_pins') as any).update(payload).eq('id', data.id);
   } else {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (supabase.from('staff_pins') as any).upsert({ id: `auth-${payload.staff_id}`, ...payload }, { onConflict: 'id' });
+    await (supabase.from('staff_pins') as any).insert({ id: payload.staff_id, ...payload });
   }
 }
 
