@@ -1,0 +1,15 @@
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((k) => caches.delete(k)));
+    await self.registration.unregister();
+  })());
+  self.clients.claim();
+});
+
+// No offline caching: always go to network.
+self.addEventListener('fetch', () => {});

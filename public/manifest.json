@@ -1,0 +1,13 @@
+{
+  "name": "Munuki link Bar POS",
+  "short_name": "Munuki POS",
+  "description": "Munuki link Bar POS — Munuki, Juba, South Sudan",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fffdf8",
+  "theme_color": "#2f6fd6",
+  "orientation": "portrait-primary",
+  "icons": [],
+  "categories": ["business", "shopping"]
+}
