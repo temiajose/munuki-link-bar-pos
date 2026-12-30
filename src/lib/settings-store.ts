@@ -89,18 +89,22 @@ async function saveSettingsToServer(next: StoreSettings): Promise<void> {
 }
 
 const defaultCategories = [
-  'hand_bags',
-  'jewellery',
-  'clothes',
-  'shoes',
+  'beer',
+  'spirits',
+  'wine',
+  'soft_drinks',
+  'water_juice',
+  'snacks',
 ];
 
 const LEGACY_CATEGORY_MAP: Record<string, string | null> = {
-  clothing: 'clothes',
-  bags: 'hand_bags',
-  jewellery: 'jewellery',
-  accessories: 'clothes',
-  shoes: 'shoes',
+  clothing: 'snacks',
+  bags: 'soft_drinks',
+  jewellery: 'spirits',
+  accessories: 'snacks',
+  shoes: 'snacks',
+  hand_bags: 'soft_drinks',
+  clothes: 'snacks',
   other: null,
 };
 

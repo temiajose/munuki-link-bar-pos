@@ -211,10 +211,7 @@ export default function InventoryPage() {
               </div>
             ))}
           </div>
-          <div className="mt-2 flex flex-col gap-2">
-            <input type="file" accept="image/*" multiple onChange={onPickImages} className="text-sm" />
-            {feedImages && <span className="text-xs text-blue-600">Uploading images…</span>}
-          </div>
+
         </div>
 
         <div className="w-full rounded-lg border border-border p-3">
@@ -242,23 +239,7 @@ export default function InventoryPage() {
           {variants.map((v, idx) => (
             <div key={v.id} className="rounded-lg border border-border bg-muted/20 p-2.5 mb-2 last:mb-0">
               <div className="flex items-start gap-2.5">
-                <label className="relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-lg overflow-hidden bg-white cursor-pointer border border-border flex items-center justify-center" title="Upload a photo of this variant">
-                  {v.image ? (
-                    <>
-                      <ProductImage src={v.image} alt={v.color || v.size || 'variant photo'} width={128} className="w-full h-full object-cover" />
-                      <span className="absolute bottom-0 inset-x-0 bg-black/60 text-white text-[8px] py-0.5 text-center">Change</span>
-                    </>
-                  ) : (
-                    <span className="flex flex-col items-center text-muted-foreground">
-                      <ImagePlus className="w-5 h-5" />
-                      <span className="text-[8px]">Photo</span>
-                    </span>
-                  )}
-                  {feedVariantImage === idx && (
-                    <span className="absolute inset-0 bg-black/40 flex items-center justify-center text-white text-[9px]">…</span>
-                  )}
-                  <input type="file" accept="image/*" className="hidden" onChange={e => onPickVariantImage(idx, e)} />
-                </label>
+
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1 min-w-0">
                   <div className="col-span-2 sm:col-span-1">
