@@ -27,10 +27,15 @@ async function one<T>(table: string, id: string): Promise<T | undefined> {
   return (data as T) || undefined;
 }
 
+function emitChange(table: string) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos-data-changed', { detail: { tables: [table] } }));
+}
+
 async function ins<T>(table: string, row: T): Promise<T> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase.from(table) as any).upsert(row, { onConflict: 'id' }).select('*').maybeSingle();
   if (error) throw new Error(error.message || `Failed to save ${table}`);
+  emitChange(table);
   return ((data as T) || row);
 }
 
@@ -38,12 +43,14 @@ async function upd(table: string, id: string, patch: Record<string, unknown>): P
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { error } = await (supabase.from(table) as any).update(patch).eq('id', id);
   if (error) throw new Error(error.message || `Failed to update ${table}`);
+  emitChange(table);
 }
 
 async function del(table: string, id: string): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { error } = await (supabase.from(table) as any).delete().eq('id', id);
   if (error) throw new Error(error.message || `Failed to delete ${table}`);
+  emitChange(table);
 }
 
 export async function getAllProducts(branch?: BranchId | 'all'): Promise<Product[]> {
@@ -222,7 +229,13 @@ export async function getDailyCloseByDate(businessDate: string, branch?: BranchI
 }
 export async function addDailyClose(data: any): Promise<DailyClose> {
   const branch = normalizeBranch((data as any).branch || 'munuki');
-  const row: DailyClose = { ...data, id: dailyCloseId(branch, String((data as any).business_date)), created_at: now(), branch } as DailyClose;
+  const businessDate = String((data as any).business_date);
+  const existing = await getDailyCloseByDate(businessDate, branch);
+  const row: DailyClose = { ...data, id: existing?.id || dailyCloseId(branch, businessDate), created_at: existing?.created_at || now(), branch } as DailyClose;
+  if (existing) {
+    await upd('daily_closes', existing.id, row as any);
+    return { ...existing, ...row } as DailyClose;
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: saved, error } = await (supabase.from('daily_closes') as any).upsert(row, { onConflict: 'id' }).select('*').maybeSingle();
   if (error) throw new Error(error.message);
