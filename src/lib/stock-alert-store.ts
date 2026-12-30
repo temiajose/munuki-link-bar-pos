@@ -1,9 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
-import { db } from '@/lib/db';
-import { getActiveBranch } from '@/lib/auth';
-import { normalizeBranch } from '@/lib/branches';
+import { getAllProducts } from '@/lib/offline-db';
 
 interface StockAlertState {
   count: number;
@@ -18,16 +16,15 @@ export const useStockAlertStore = create<StockAlertState>((set) => ({
   lowCount: 0,
   refresh: async () => {
     try {
-      const branch = normalizeBranch(getActiveBranch());
-      const products = await db.products.where('branch').equals(branch).toArray();
-      const active = products.filter((p) => p.is_active);
-      const outCount = active.filter((p) => p.quantity_in_stock <= 0).length;
+      const products = await getAllProducts();
+      const active = products.filter((p) => p.is_active !== false);
+      const outCount = active.filter((p) => Number(p.quantity_in_stock || 0) <= 0).length;
       const lowCount = active.filter(
-        (p) => p.quantity_in_stock > 0 && p.quantity_in_stock <= p.reorder_level
+        (p) => Number(p.quantity_in_stock || 0) > 0 && Number(p.quantity_in_stock || 0) <= Number(p.reorder_level || 0)
       ).length;
       set({ count: outCount + lowCount, outCount, lowCount });
     } catch {
-      // IndexedDB not available yet — sidebar will retry on the next event.
+      // ignore
     }
   },
 }));

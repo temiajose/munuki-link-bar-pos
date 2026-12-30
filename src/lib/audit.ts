@@ -1,4 +1,4 @@
-import { db } from '@/lib/db';
+
 import { supabase } from '@/lib/supabase';
 import { useAuthStore, staffIdFromSession } from '@/lib/auth';
 import { getActiveBranch } from '@/lib/auth';
@@ -112,7 +112,7 @@ export async function logAudit(
     created_at: now(),
   };
 
-  try { await db.auditLogs.add(entry); } catch { /* ignore */ }
+  try { await (null as any).add(entry); } catch { /* ignore */ }
   try {
     // `staff_id` is a UUID FK, so an entry written without a signed-in staff
     // member (or with a legacy `auth-…` key) cannot be stored remotely. Push

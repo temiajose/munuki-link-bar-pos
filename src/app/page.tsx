@@ -4,7 +4,6 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Delete, Loader2, AlertCircle, Store } from 'lucide-react';
 import { useAuthStore, type AuthUser } from '@/lib/auth';
-import { seedAuthDb, verifyPin, verifyCredentials } from '@/lib/auth-db';
 import { useSettingsStore } from '@/lib/settings-store';
 import { DEFAULT_BRANCH } from '@/lib/branches';
 
@@ -23,7 +22,7 @@ export default function PinLoginPage() {
   const { login, isAuthenticated, user, hasHydrated } = useAuthStore();
 
   useEffect(() => {
-    seedAuthDb().then(() => setReady(true));
+    setReady(true);
   }, []);
 
   useEffect(() => {
@@ -40,22 +39,21 @@ export default function PinLoginPage() {
       if (newPin.length === 4) {
         setLoading(true);
         setTimeout(async () => {
-          const staff = await verifyPin(newPin, branch);
-          if (staff) {
-            const authUser: AuthUser = {
-              id: staff.id,
-              staff_id: staff.staff_id,
-              first_name: staff.first_name,
-              last_name: staff.last_name,
-              role: staff.role,
-              pin: staff.pin,
-              branch: staff.branch,
-            };
-            login(authUser, branch);
-            const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
-            router.push(roleHome[authUser.role] || '/dashboard');
-          } else {
-            setError('Invalid PIN. Please try again.');
+          try {
+            const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'pin', pin: newPin }) });
+            const data = await res.json();
+            if (data?.ok && data.user) {
+              const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
+              login(authUser, branch);
+              const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+              router.push(roleHome[authUser.role] || '/dashboard');
+            } else {
+              setError(data?.error || 'Invalid PIN. Please try again.');
+              setErrorNonce((n) => n + 1);
+              setPin('');
+            }
+          } catch {
+            setError('Login failed. Check connection and try again.');
             setErrorNonce((n) => n + 1);
             setPin('');
           }
@@ -72,22 +70,20 @@ export default function PinLoginPage() {
     if (!username.trim() || !password) return;
     setError('');
     setLoading(true);
-    const staff = await verifyCredentials(username, password, branch);
-    if (staff) {
-      const authUser: AuthUser = {
-        id: staff.id,
-        staff_id: staff.staff_id,
-        first_name: staff.first_name,
-        last_name: staff.last_name,
-        role: staff.role,
-        pin: staff.pin,
-        branch: staff.branch,
-      };
-      login(authUser, branch);
-      const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
-      router.push(roleHome[authUser.role] || '/dashboard');
-    } else {
-      setError('Invalid username or password.');
+    try {
+      const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'password', username, password }) });
+      const data = await res.json();
+      if (data?.ok && data.user) {
+        const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
+        login(authUser, branch);
+        const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+        router.push(roleHome[authUser.role] || '/dashboard');
+      } else {
+        setError(data?.error || 'Invalid username or password.');
+        setPassword('');
+      }
+    } catch {
+      setError('Login failed. Check connection and try again.');
       setPassword('');
     }
     setLoading(false);
