@@ -5,10 +5,10 @@ import { SyncProvider } from "@/components/sync-provider";
 import { InstallPrompt } from "@/components/install-prompt";
 
 export const metadata: Metadata = {
-  title: "Munuki link Bar POS",
-  description: "Munuki link Bar POS — Inventory, Sales, Purchases, Expenses, HR & More",
-  generator: "Munuki link Bar POS",
-  creator: "Munuki link Bar",
+  title: "Cyberville Bar POS",
+  description: "Cyberville Bar POS — Inventory, Sales, Purchases, Expenses, HR & More",
+  generator: "Cyberville.tech",
+  creator: "Cyberville.tech",
   manifest: "/manifest.json",
   icons: {
     icon: ["/icons/icon-192.png", "/icons/icon.svg"],
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Munuki link Bar POS",
+    title: "Cyberville Bar POS",
   },
 };
 

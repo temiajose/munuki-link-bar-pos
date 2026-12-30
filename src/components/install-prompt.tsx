@@ -59,7 +59,7 @@ export function InstallPrompt() {
           <div className="w-full h-full bg-[#2f6fd6] text-white flex items-center justify-center text-xs font-bold">ML</div>
         </div>
         <div className="flex-1 min-w-0">
-          <p className="font-semibold text-sm leading-tight">Install Munuki link Bar POS</p>
+          <p className="font-semibold text-sm leading-tight">Install Cyberville Bar POS</p>
           <p className="text-xs text-muted-foreground">Get instant access from your home screen</p>
         </div>
         <div className="flex items-center gap-1 shrink-0">

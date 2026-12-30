@@ -337,11 +337,11 @@ export default function InventoryPage() {
 
   useEffect(() => {
     if (attentionCount > 0) {
-      document.title = `Inventory (${attentionCount}) — Munuki link Bar POS`;
+      document.title = `Inventory (${attentionCount}) — Cyberville Bar POS`;
     } else {
-      document.title = 'Inventory — Munuki link Bar POS';
+      document.title = 'Inventory — Cyberville Bar POS';
     }
-    return () => { document.title = 'Munuki link Bar POS'; };
+    return () => { document.title = 'Cyberville Bar POS'; };
   }, [attentionCount]);
 
   const openEdit = (product: Product) => {
