@@ -1,4 +1,4 @@
-const CACHE = 'munuki-pos-v2';
+const CACHE = 'munuki-pos-v3';
 const CORE = ['/', '/pos', '/dashboard', '/inventory', '/sales', '/expenses', '/daily-close', '/reports', '/settings', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -22,34 +22,46 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-
-  // API: network only (data layer handles offline queue/cache)
   if (url.pathname.startsWith('/api/')) return;
 
-  // Navigation: network first, fallback to cache
-  if (req.mode === 'navigate') {
+  // Next static assets: cache first
+  if (url.pathname.startsWith('/_next/static/')) {
+    event.respondWith((async () => {
+      const cached = await caches.match(req);
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
+        return res;
+      } catch { return cached || Response.error(); }
+    })());
+    return;
+  }
+
+  // Navigation / pages: network first, fallback to cache (and fallback to /pos)
+  if (req.mode === 'navigate' || req.headers.get('accept')?.includes('text/html') || req.headers.get('rsc') === '1') {
     event.respondWith((async () => {
       try {
         const res = await fetch(req);
-        const cache = await caches.open(CACHE);
-        cache.put(req, res.clone());
+        if (res && res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
         return res;
       } catch {
         const cached = await caches.match(req);
-        return cached || (await caches.match('/pos')) || (await caches.match('/')) || Response.error();
+        if (cached) return cached;
+        // fallback for app routes
+        const path = url.pathname;
+        const fallback = await caches.match(path) || await caches.match('/pos') || await caches.match('/');
+        return fallback || new Response('<!doctype html><html><body><h3>Offline</h3><p>Reconnect and reload once.</p></body></html>', { headers: { 'content-type': 'text/html' } });
       }
     })());
     return;
   }
 
-  // Static/assets: stale-while-revalidate
+  // Other assets: stale-while-revalidate
   event.respondWith((async () => {
     const cached = await caches.match(req);
     const fetchPromise = fetch(req).then(async (res) => {
-      if (res && res.ok) {
-        const cache = await caches.open(CACHE);
-        cache.put(req, res.clone());
-      }
+      if (res && res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
       return res;
     }).catch(() => null);
     return cached || (await fetchPromise) || Response.error();
