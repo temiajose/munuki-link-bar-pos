@@ -1,12 +1,23 @@
-const CACHE = 'munuki-pos-v3';
+const CACHE = 'munuki-pos-v4';
 const CORE = ['/', '/pos', '/dashboard', '/inventory', '/sales', '/expenses', '/daily-close', '/reports', '/settings', '/manifest.json'];
 
+async function precache() {
+  const cache = await caches.open(CACHE);
+  await Promise.all(CORE.map(async (url) => {
+    try {
+      const res = await fetch(url, { credentials: 'same-origin' });
+      if (res.ok) {
+        await cache.put(url, res.clone());
+        const text = await res.text();
+        const urls = [...text.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1]).filter(u => u.startsWith('/_next/') || u.startsWith('/icons/'));
+        await Promise.all(urls.map(u => fetch(u).then(r => { if (r.ok) return cache.put(u, r); }).catch(() => null)));
+      }
+    } catch {}
+  }));
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil((async () => {
-    const cache = await caches.open(CACHE);
-    await Promise.all(CORE.map((url) => cache.add(url).catch(() => null)));
-    await self.skipWaiting();
-  })());
+  event.waitUntil((async () => { await precache(); await self.skipWaiting(); })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -24,46 +35,34 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // Next static assets: cache first
-  if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith((async () => {
-      const cached = await caches.match(req);
-      if (cached) return cached;
-      try {
-        const res = await fetch(req);
-        if (res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
-        return res;
-      } catch { return cached || Response.error(); }
-    })());
-    return;
-  }
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(req);
 
-  // Navigation / pages: network first, fallback to cache (and fallback to /pos)
-  if (req.mode === 'navigate' || req.headers.get('accept')?.includes('text/html') || req.headers.get('rsc') === '1') {
-    event.respondWith((async () => {
+    // For navigations/RSC, try network then cache
+    if (req.mode === 'navigate' || req.headers.get('rsc') === '1' || req.headers.get('next-router-prefetch') === '1') {
       try {
         const res = await fetch(req);
-        if (res && res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
+        if (res && res.ok) cache.put(req, res.clone());
         return res;
       } catch {
-        const cached = await caches.match(req);
         if (cached) return cached;
-        // fallback for app routes
-        const path = url.pathname;
-        const fallback = await caches.match(path) || await caches.match('/pos') || await caches.match('/');
-        return fallback || new Response('<!doctype html><html><body><h3>Offline</h3><p>Reconnect and reload once.</p></body></html>', { headers: { 'content-type': 'text/html' } });
+        const fallback = await cache.match(url.pathname) || await cache.match('/pos') || await cache.match('/');
+        return fallback || new Response('Offline - please reconnect and reload once.', { status: 503, headers: { 'content-type': 'text/plain' } });
       }
-    })());
-    return;
-  }
+    }
 
-  // Other assets: stale-while-revalidate
-  event.respondWith((async () => {
-    const cached = await caches.match(req);
-    const fetchPromise = fetch(req).then(async (res) => {
-      if (res && res.ok) { const c = await caches.open(CACHE); c.put(req, res.clone()); }
+    // For static assets, cache first
+    if (cached) {
+      fetch(req).then(res => { if (res.ok) cache.put(req, res.clone()); }).catch(() => {});
+      return cached;
+    }
+    try {
+      const res = await fetch(req);
+      if (res && res.ok) cache.put(req, res.clone());
       return res;
-    }).catch(() => null);
-    return cached || (await fetchPromise) || Response.error();
+    } catch {
+      return new Response('', { status: 504 });
+    }
   })());
 });
