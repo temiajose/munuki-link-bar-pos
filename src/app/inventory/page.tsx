@@ -49,7 +49,7 @@ const currencyOptions = [
 ];
 
 const emptyProduct: Partial<Product> = {
-  name: '', generic_name: '', category: 'clothes', sku: '', product_code: '', unit_price: 0, cost_price: 0,
+  name: '', generic_name: '', category: 'beer', sku: '', product_code: '', unit_price: 0, cost_price: 0,
   currency: 'SSP', quantity_in_stock: 0, reorder_level: 0,
   batch_number: '', manufacturer: '', is_active: true,
 };
@@ -464,7 +464,7 @@ export default function InventoryPage() {
 
   const downloadTemplate = () => {
     const headers = ['name', 'generic_name', 'category', 'sku', 'product_code', 'manufacturer', 'currency', 'unit_price', 'cost_price', 'quantity_in_stock', 'reorder_level', 'batch_number'];
-    const exampleRow = ['Drape Maxi Dress', 'Maxi', 'clothes', 'DRP-MAXI', 'AK-001', 'Munuki link Bar Atelier', 'SSP', 285000, 190000, 12, 5, ''];
+    const exampleRow = ['Nile Special (Bottle)', '', 'beer', 'NILE-SP', 'MLB-001', 'Nile Breweries', 'SSP', 3000, 2000, 72, 24, ''];
     const ws = XLSX.utils.aoa_to_sheet([headers, exampleRow]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Products');
@@ -792,7 +792,7 @@ export default function InventoryPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="p-3 text-muted-foreground text-sm hidden lg:table-cell">{product.generic_name || '—'}</td>
+
                       <td className="p-3 text-muted-foreground font-mono text-xs hidden lg:table-cell">{product.product_code || '—'}</td>
                       <td className="p-3 text-muted-foreground font-mono text-xs">{product.sku || '—'}</td>
                       <td className="p-3 hidden sm:table-cell"><Badge variant="info">{product.category}</Badge></td>
@@ -847,7 +847,7 @@ export default function InventoryPage() {
                   </div>
                 )}
               </div>
-              <Input label="Brand / Label" id="manufacturer" placeholder="e.g. Munuki link Bar Atelier" />
+              <Input label="Brand (optional)" id="manufacturer" placeholder="e.g. Nile Breweries" />
               <Select label="Currency" id="currency" options={currencyOptions} value={addCurrency} onChange={(e) => changeCurrency('add', e.target.value as Currency)} />
               <div />
               <Input label={`Unit Price (${addCurrency})`} id="price" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
@@ -876,10 +876,10 @@ export default function InventoryPage() {
           <form className="space-y-4" onSubmit={saveEdit}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input label="Product Name" id="ename" value={editProduct.name || ''} onChange={e => setEditProduct({ ...editProduct, name: e.target.value })} />
-              <Input label="Style / Type" id="egeneric" value={editProduct.generic_name || ''} onChange={e => setEditProduct({ ...editProduct, generic_name: e.target.value })} />
+
               <Input label="SKU" id="esku" value={editProduct.sku || ''} onChange={e => setEditProduct({ ...editProduct, sku: e.target.value })} />
               <Input label="Product Code" id="eproduct_code" value={editProduct.product_code || ''} onChange={e => setEditProduct({ ...editProduct, product_code: e.target.value })} />
-              <Input label="Brand / Label" id="emanufacturer" value={editProduct.manufacturer || ''} onChange={e => setEditProduct({ ...editProduct, manufacturer: e.target.value })} />
+              <Input label="Brand (optional)" id="emanufacturer" value={editProduct.manufacturer || ''} onChange={e => setEditProduct({ ...editProduct, manufacturer: e.target.value })} />
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1">Category</label>
                 <div className="flex gap-2">
@@ -900,7 +900,7 @@ export default function InventoryPage() {
               <Input label={`Cost Price (${editCurrency})`} id="ecost" type="number" step="0.01" min="0" inputMode="decimal" value={editProduct.cost_price || 0} onChange={e => setEditProduct({ ...editProduct, cost_price: toNumber(e.target.value) })} />
               <Input label="Quantity" id="equantity" type="number" inputMode="numeric" value={editProduct.quantity_in_stock || 0} onChange={e => setEditProduct({ ...editProduct, quantity_in_stock: toNumber(e.target.value) })} />
               <Input label="Reorder Level" id="ereorder" type="number" inputMode="numeric" value={editProduct.reorder_level || 0} onChange={e => setEditProduct({ ...editProduct, reorder_level: toNumber(e.target.value) })} />
-              <Input label="Batch Number" id="ebatch" value={editProduct.batch_number || ''} onChange={e => setEditProduct({ ...editProduct, batch_number: e.target.value })} />
+
               <Input label="Barcode" id="ebarcode" value={editProduct.barcode || ''} onChange={e => setEditProduct({ ...editProduct, barcode: e.target.value || null })} placeholder="Optional barcode" />
             </div>
             {variants.length > 0 && (
@@ -996,7 +996,7 @@ export default function InventoryPage() {
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div className="col-span-2 sm:col-span-1"><p className="text-muted-foreground">Name</p><p className="font-medium break-words">{selectedProduct.name || <span className="text-muted-foreground italic">Untitled product</span>}</p></div>
-                <div><p className="text-muted-foreground">Generic</p><p className="font-medium break-words">{selectedProduct.generic_name || '—'}</p></div>
+
                 <div><p className="text-muted-foreground">SKU</p><p className="font-medium font-mono break-all">{selectedProduct.sku || '—'}</p></div>
                 <div><p className="text-muted-foreground">Product Code</p><p className="font-medium font-mono break-all">{selectedProduct.product_code || '—'}</p></div>
                 <div><p className="text-muted-foreground">Category</p><Badge variant="info">{selectedProduct.category}</Badge></div>
@@ -1004,7 +1004,7 @@ export default function InventoryPage() {
                 <div><p className="text-muted-foreground">Cost Price</p><p className="font-medium">{formatCurrencyPair(selectedProduct.cost_price, selectedProduct.currency, settings.exchangeRate)}</p></div>
                 <div><p className="text-muted-foreground">Stock</p><Badge variant={toNumber(selectedProduct.quantity_in_stock) <= toNumber(selectedProduct.reorder_level) ? 'danger' : 'success'}>{toNumber(selectedProduct.quantity_in_stock)} units</Badge></div>
                 <div><p className="text-muted-foreground">Reorder Level</p><p className="font-medium">{toNumber(selectedProduct.reorder_level)}</p></div>
-                <div><p className="text-muted-foreground">Batch</p><p className="font-medium font-mono break-all">{selectedProduct.batch_number || '—'}</p></div>
+
                 <div><p className="text-muted-foreground">Manufacturer</p><p className="font-medium break-words">{selectedProduct.manufacturer || '—'}</p></div>
               </div>
               {selectedProduct.variants && selectedProduct.variants.length > 0 && (

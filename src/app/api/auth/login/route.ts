@@ -7,14 +7,10 @@ export const dynamic = 'force-dynamic';
 const DEFAULT_OWNER_ID = 'a0000000-0000-0000-0000-000000000001';
 const DEFAULT_STAFF = [
   { id: 'a0000000-0000-0000-0000-000000000001', first_name: 'Dr', last_name: 'Kwajok', role: 'owner', phone: '', email: '', salary: 0, is_active: true, branch: 'munuki' },
-  { id: 'a0000000-0000-0000-0000-000000000002', first_name: 'Yom', last_name: '', role: 'attendant', phone: '', email: '', salary: 0, is_active: true, branch: 'munuki' },
-  { id: 'a0000000-0000-0000-0000-000000000004', first_name: 'Achot', last_name: '', role: 'attendant', phone: '', email: '', salary: 0, is_active: true, branch: 'munuki' },
 ];
 
 const DEFAULT_PINS = [
   { id: 'b0000000-0000-0000-0000-000000000001', staff_id: DEFAULT_OWNER_ID, pin: '1948', first_name: 'Dr', last_name: 'Kwajok', role: 'owner', username: 'admin', password: 'admin123', is_active: true, branch: 'munuki' },
-  { id: 'b0000000-0000-0000-0000-000000000002', staff_id: 'a0000000-0000-0000-0000-000000000002', pin: '5184', first_name: 'Yom', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
-  { id: 'b0000000-0000-0000-0000-000000000004', staff_id: 'a0000000-0000-0000-0000-000000000004', pin: '2741', first_name: 'Achot', last_name: '', role: 'attendant', username: null, password: null, is_active: true, branch: 'munuki' },
 ];
 
 async function seedDefaults() {
