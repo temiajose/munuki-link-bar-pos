@@ -393,26 +393,22 @@ export default function POSPage() {
     receipt += line('Attendant: ', attendantName) + '\n';
     if ((completedSale.sale as any).table_name) receipt += line('Table: ', String((completedSale.sale as any).table_name)) + '\n';
     receipt += hr + '\n';
-    receipt += pad('ITEM', 27) + padR('QTY', 3) + padR('PRICE', 9) + padR('TOTAL', 9) + '\n';
+    receipt += pad('ITEM', 24) + padR('QTY', 4) + padR('PRICE', 10) + padR('AMOUNT', 10) + '\n';
     receipt += hr + '\n';
     for (const item of completedSale.items) {
       const label = item.product.name + (item.variant ? ` / ${variantLabel(item.variant)}` : '');
-      const name = label.length > 27 ? label.slice(0, 24) + '...' : label;
-      // The receipt is issued in the sale currency, so a cart priced in the
-      // product/variant currency is converted exactly the way the saved sale
-      // lines were. Printing the raw price under a USD TOTAL read as a wrong
-      // price on the receipt.
+      const name = label.length > 24 ? label.slice(0, 21) + '...' : label;
       const receiptPrice = cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate);
       const price = num(receiptPrice);
       const total = num(receiptPrice * item.quantity);
-      receipt += pad(name, 27) + padR(String(item.quantity), 3) + padR(price, 9) + padR(total, 9) + '\n';
+      receipt += pad(name, 24) + padR(String(item.quantity), 4) + padR(price, 10) + padR(total, 10) + '\n';
     }
     receipt += hr + '\n';
-    receipt += pad(`TOTAL (${completedSale.sale.currency}):`, W - 13) + padR(num(completedSale.sale.total), 13) + '\n';
-    receipt += pad('Payment:', W - 13) + padR(completedSale.sale.payment_method.toUpperCase(), 13) + '\n';
+    receipt += pad(`TOTAL (${completedSale.sale.currency})`, W - 14) + padR(num(completedSale.sale.total), 14) + '\n';
+    receipt += pad('Payment', W - 14) + padR(completedSale.sale.payment_method.toUpperCase(), 14) + '\n';
     if (completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null) {
-      receipt += pad('Paid:', W - 13) + padR(num(completedSale.sale.amount_paid), 13) + '\n';
-      receipt += pad('Change:', W - 13) + padR(num(completedSale.sale.change_due ?? 0), 13) + '\n';
+      receipt += pad('Cash Received', W - 14) + padR(num(completedSale.sale.amount_paid), 14) + '\n';
+      receipt += pad('Change', W - 14) + padR(num(completedSale.sale.change_due ?? 0), 14) + '\n';
     }
     receipt += hr + '\n';
     // A transfer sale is only confirmed once the customer sends the bank
@@ -1310,67 +1306,63 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
 
               <div className="flex-1 overflow-y-auto p-4">
                 {/* Receipt Preview */}
-                <div ref={receiptRef} className="bg-white text-xs text-gray-900 px-1">
-                  <div className="text-center pb-2 border-b border-dashed border-gray-300">
-                    <div className="text-2xl font-extrabold text-gray-900">Munuki Link Bar</div>
-                    <div className="text-[11px] text-gray-700 mt-1 font-medium">Thank you for coming to Munuki Link Bar</div>
-                    <div className="text-[10px] text-gray-500 mt-1">{settings.address || 'Munuki, Juba, South Sudan'}</div>
-                    {settings.phone && <div className="text-[10px] text-gray-500">Tel: {settings.phone}</div>}
-                    {settings.secondaryPhone && <div className="text-[10px] text-gray-500">Tel: {settings.secondaryPhone}</div>}
+                <div ref={receiptRef} className="bg-white text-[11px] text-gray-900 px-2 py-1" style={{fontFamily:'ui-monospace, SFMono-Regular, Menlo, monospace'}}>
+                  <div className="text-center pb-3 border-b border-dashed border-gray-400">
+                    <div className="text-[24px] font-extrabold tracking-wide text-gray-900 leading-tight text-center">MUNUKI LINK BAR</div>
+                    <div className="text-[10px] text-gray-600 mt-2 text-center">{settings.address || 'Munuki, Juba, South Sudan'}</div>
+                    {settings.phone && <div className="text-[10px] text-gray-600 text-center">Tel: {settings.phone}</div>}
+                    <div className="text-[10px] text-gray-800 mt-2 font-medium text-center">Thank you for coming to Munuki Link Bar</div>
                   </div>
 
-                  <div className="py-2 border-b border-dashed border-gray-300">
+                  <div className="py-2 border-b border-dashed border-gray-400">
                     <div className="text-center font-bold tracking-[0.2em] text-[11px] text-gray-800 mb-2">SALES RECEIPT</div>
-                    <div className="space-y-1 text-[11px]">
-                      <div className="flex justify-between gap-4"><span className="text-gray-500">Invoice</span><span className="font-mono text-right">{completedSale.sale.invoice_number}</span></div>
-                      <div className="flex justify-between gap-4"><span className="text-gray-500">Date</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleDateString('en-GB')}</span></div>
-                      <div className="flex justify-between gap-4"><span className="text-gray-500">Time</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>
-                      <div className="flex justify-between gap-4"><span className="text-gray-500">Cashier</span><span className="text-right">{user?.first_name} {user?.last_name}</span></div>
-                      {(completedSale.sale as any).table_name && <div className="flex justify-between gap-4"><span className="text-gray-500">Table</span><span className="text-right">{(completedSale.sale as any).table_name}</span></div>}
+                    <div className="grid grid-cols-[88px_1fr] gap-y-1">
+                      <span className="text-gray-500">Invoice</span><span className="text-right font-medium">{completedSale.sale.invoice_number}</span>
+                      <span className="text-gray-500">Date</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleDateString('en-GB')}</span>
+                      <span className="text-gray-500">Time</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span className="text-gray-500">Cashier</span><span className="text-right">{user?.first_name} {user?.last_name}</span>
+                      {(completedSale.sale as any).table_name && <><span className="text-gray-500">Table</span><span className="text-right">{(completedSale.sale as any).table_name}</span></>}
                     </div>
                   </div>
 
-                  <div className="py-2 border-b border-dashed border-gray-300">
-                    <div className="grid grid-cols-[1fr_36px_72px_72px] gap-1 font-bold text-[10px] text-gray-700 mb-1">
-                      <span>ITEM</span>
-                      <span className="text-center">QTY</span>
-                      <span className="text-right">PRICE</span>
-                      <span className="text-right">AMOUNT</span>
+                  <div className="py-2 border-b border-dashed border-gray-400">
+                    <div className="grid grid-cols-[1fr_28px_64px_70px] gap-x-1 font-bold text-[10px] text-gray-700 pb-1 border-b border-gray-200 mb-1">
+                      <span>Item</span>
+                      <span className="text-center">Qty</span>
+                      <span className="text-right">Price</span>
+                      <span className="text-right">Amount</span>
                     </div>
                     {completedSale.items.map((item, i) => {
                       const price = cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate);
                       return (
-                        <div key={i} className="grid grid-cols-[1fr_36px_72px_72px] gap-1 py-1 text-[11px] border-b border-gray-100 last:border-b-0">
-                          <span className="pr-1 leading-snug">
-                            {item.product.name}
-                            {item.variant && <span className="text-violet-700"> / {variantLabel(item.variant)}</span>}
-                          </span>
+                        <div key={i} className="grid grid-cols-[1fr_28px_64px_70px] gap-x-1 py-1 text-[10px] border-b border-dotted border-gray-200 last:border-b-0 items-start">
+                          <span className="leading-snug break-words">{item.product.name}{item.variant ? ` (${variantLabel(item.variant)})` : ''}</span>
                           <span className="text-center">{item.quantity}</span>
-                          <span className="text-right font-mono tabular-nums">{price.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                          <span className="text-right font-mono tabular-nums font-medium">{(price * item.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                          <span className="text-right tabular-nums">{price.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                          <span className="text-right tabular-nums font-medium">{(price * item.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
                         </div>
                       );
                     })}
                   </div>
 
-                  <div className="py-2 space-y-1 text-[11px]">
-                    <div className="flex justify-between font-bold text-sm text-gray-900">
+                  <div className="py-2 space-y-1 border-b border-dashed border-gray-400">
+                    <div className="flex justify-between items-baseline font-bold text-[13px] text-gray-900">
                       <span>TOTAL ({completedSale.sale.currency})</span>
-                      <span className="font-mono tabular-nums">{Number(completedSale.sale.total).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                      <span className="tabular-nums">{Number(completedSale.sale.total).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
                     </div>
-                    <div className="flex justify-between text-gray-700">
-                      <span>Payment Method</span>
-                      <span className="capitalize font-medium">{completedSale.sale.payment_method}</span>
+                    <div className="flex justify-between text-[10px] text-gray-700">
+                      <span>Payment</span>
+                      <span className="capitalize">{completedSale.sale.payment_method}</span>
                     </div>
                     {completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null && (
                       <>
-                        <div className="flex justify-between text-gray-700">
+                        <div className="flex justify-between text-[10px] text-gray-700">
                           <span>Cash Received</span>
-                          <span className="font-mono tabular-nums">{Number(completedSale.sale.amount_paid).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                          <span className="tabular-nums">{Number(completedSale.sale.amount_paid).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
                         </div>
-                        <div className="flex justify-between text-gray-700">
+                        <div className="flex justify-between text-[10px] text-gray-700">
                           <span>Change</span>
-                          <span className="font-mono tabular-nums">{Number(completedSale.sale.change_due ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                          <span className="tabular-nums">{Number(completedSale.sale.change_due ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
                         </div>
                       </>
                     )}
