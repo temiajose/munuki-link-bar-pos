@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { db } from '@/lib/db';
 import type { Product, Supplier, Customer, Sale, SaleItem, Purchase, PurchaseItem, Expense, Staff, Payroll, Budget, AuditLog, DailyClose } from '@/types/database';
 import { generateId } from '@/lib/utils';
 import { normalizeProduct, normalizeProductVariants, variantCost } from '@/lib/variants';
@@ -34,20 +35,91 @@ function coerceRow<T>(row: any): T {
   return out as T;
 }
 
+const TABLE_MAP: Record<string, string> = {
+  products:'products', sales:'sales', sale_items:'saleItems', expenses:'expenses', customers:'customers', suppliers:'suppliers',
+  purchases:'purchases', purchase_items:'purchaseItems', staff:'staff', payroll:'payroll', daily_closes:'dailyCloses', settings:'settingsCache'
+};
+
+function localTable(name: string): any {
+  const key = TABLE_MAP[name] || name;
+  return (db as any)[key];
+}
+
+async function cacheRows(table: string, rows: any[]) {
+  try { const t = localTable(table); if (t?.bulkPut) await t.bulkPut(rows); } catch {}
+}
+async function cacheRow(table: string, row: any) { if (row?.id) await cacheRows(table, [row]); }
+async function removeCached(table: string, id: string) { try { const t = localTable(table); if (t?.delete) await t.delete(id); } catch {} }
+
+async function readCache<T>(table: string, branch?: BranchId | 'all'): Promise<T[]> {
+  try {
+    const t = localTable(table);
+    if (!t?.toArray) return [];
+    let rows = await t.toArray();
+    if (branch && branch !== 'all') rows = rows.filter((r: any) => !r.branch || r.branch === normalizeBranch(branch));
+    return rows.map(coerceRow) as T[];
+  } catch { return []; }
+}
+
+async function enqueue(table: string, op: 'upsert'|'delete', payload: any) {
+  try {
+    await db.outbox.put({ id: generateId(), table, op, payload, created_at: new Date().toISOString() });
+  } catch {}
+}
+
+export async function flushOutbox(): Promise<number> {
+  let flushed = 0;
+  try {
+    const items = await db.outbox.orderBy('created_at').toArray();
+    for (const item of items) {
+      try {
+        if (item.op === 'upsert') {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const { error } = await (supabase.from(item.table as any) as any).upsert(item.payload, { onConflict: 'id' });
+          if (error) throw error;
+        } else {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const { error } = await (supabase.from(item.table as any) as any).delete().eq('id', item.payload.id);
+          if (error) throw error;
+        }
+        await db.outbox.delete(item.id);
+        flushed++;
+      } catch {
+        break; // stop on first failure (likely offline)
+      }
+    }
+  } catch {}
+  return flushed;
+}
+
 async function all<T>(table: string, branch?: BranchId | 'all', orderCol?: string, asc = false): Promise<T[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let q: any = (supabase.from(table) as any).select('*');
-  if (branch && branch !== 'all') q = q.eq('branch', normalizeBranch(branch));
-  if (orderCol) q = q.order(orderCol, { ascending: asc });
-  const { data, error } = await q;
-  if (error) throw new Error(error.message || `Failed to load ${table}`);
-  return ((data || []) as any[]).map(coerceRow) as T[];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let q: any = (supabase.from(table) as any).select('*');
+    if (branch && branch !== 'all') q = q.eq('branch', normalizeBranch(branch));
+    if (orderCol) q = q.order(orderCol, { ascending: asc });
+    const { data, error } = await q;
+    if (error) throw new Error(error.message || `Failed to load ${table}`);
+    const rows = ((data || []) as any[]).map(coerceRow) as T[];
+    await cacheRows(table, rows as any[]);
+    void flushOutbox();
+    return rows;
+  } catch {
+    const cached = await readCache<T>(table, branch);
+    if (orderCol) cached.sort((a:any,b:any)=> String(a?.[orderCol]||'').localeCompare(String(b?.[orderCol]||'')) * (asc ? 1 : -1));
+    return cached;
+  }
 }
 
 async function one<T>(table: string, id: string): Promise<T | undefined> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data } = await (supabase.from(table) as any).select('*').eq('id', id).maybeSingle();
-  return data ? coerceRow<T>(data) : undefined;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await (supabase.from(table) as any).select('*').eq('id', id).maybeSingle();
+    if (data) { const row = coerceRow<T>(data); await cacheRow(table, row); return row; }
+    return undefined;
+  } catch {
+    try { const t = localTable(table); const row = t?.get ? await t.get(id) : undefined; return row ? coerceRow<T>(row) : undefined; } catch { return undefined; }
+  }
 }
 
 function emitChange(table: string) {
@@ -58,7 +130,6 @@ function sanitizeRow(row: any) {
   const out: any = {};
   for (const [k, v] of Object.entries(row || {})) {
     if (v === undefined) continue;
-    // Drop nulls to avoid NOT NULL violations; DB defaults/nullable handling stays safe.
     if (v === null) continue;
     out[k] = v;
   }
@@ -66,25 +137,53 @@ function sanitizeRow(row: any) {
 }
 
 async function ins<T>(table: string, row: T): Promise<T> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase.from(table) as any).upsert(sanitizeRow(row), { onConflict: 'id' }).select('*').maybeSingle();
-  if (error) throw new Error(error.message || `Failed to save ${table}`);
-  emitChange(table);
-  return ((data as T) || row);
+  const clean = sanitizeRow(row);
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await (supabase.from(table) as any).upsert(clean, { onConflict: 'id' }).select('*').maybeSingle();
+    if (error) throw new Error(error.message || `Failed to save ${table}`);
+    const saved = ((data as T) || (clean as T));
+    await cacheRow(table, saved);
+    emitChange(table);
+    void flushOutbox();
+    return saved;
+  } catch {
+    await cacheRow(table, clean);
+    await enqueue(table, 'upsert', clean);
+    emitChange(table);
+    return clean as T;
+  }
 }
 
 async function upd(table: string, id: string, patch: Record<string, unknown>): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase.from(table) as any).update(sanitizeRow(patch)).eq('id', id);
-  if (error) throw new Error(error.message || `Failed to update ${table}`);
-  emitChange(table);
+  const clean = sanitizeRow(patch);
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error } = await (supabase.from(table) as any).update(clean).eq('id', id);
+    if (error) throw new Error(error.message || `Failed to update ${table}`);
+    try { const t = localTable(table); if (t?.update) await t.update(id, clean); } catch {}
+    emitChange(table);
+    void flushOutbox();
+  } catch {
+    try { const t = localTable(table); if (t?.update) await t.update(id, clean); } catch {}
+    await enqueue(table, 'upsert', { id, ...clean });
+    emitChange(table);
+  }
 }
 
 async function del(table: string, id: string): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase.from(table) as any).delete().eq('id', id);
-  if (error) throw new Error(error.message || `Failed to delete ${table}`);
-  emitChange(table);
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error } = await (supabase.from(table) as any).delete().eq('id', id);
+    if (error) throw new Error(error.message || `Failed to delete ${table}`);
+    await removeCached(table, id);
+    emitChange(table);
+    void flushOutbox();
+  } catch {
+    await removeCached(table, id);
+    await enqueue(table, 'delete', { id });
+    emitChange(table);
+  }
 }
 
 export async function getAllProducts(branch?: BranchId | 'all'): Promise<Product[]> {
@@ -136,10 +235,16 @@ export async function getAllSales(branch?: BranchId | 'all'): Promise<Sale[]> {
   return (await all<Sale>('sales', branch ?? 'munuki', 'created_at', false)).sort((a,b)=> (b.created_at||'').localeCompare(a.created_at||''));
 }
 export async function getSaleItemsBySale(saleId: string): Promise<SaleItem[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase.from('sale_items') as any).select('*').eq('sale_id', saleId);
-  if (error) throw new Error(error.message);
-  return ((data || []) as any[]).map(coerceRow) as SaleItem[];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await (supabase.from('sale_items') as any).select('*').eq('sale_id', saleId);
+    if (error) throw new Error(error.message);
+    const rows = ((data || []) as any[]).map(coerceRow) as SaleItem[];
+    await cacheRows('sale_items', rows as any[]);
+    return rows;
+  } catch {
+    try { const rows = await (db as any).saleItems.where('sale_id').equals(saleId).toArray(); return rows.map(coerceRow) as SaleItem[]; } catch { return []; }
+  }
 }
 export async function getAllSaleItems(branch?: BranchId | 'all'): Promise<SaleItem[]> { return all<SaleItem>('sale_items', branch ?? 'munuki'); }
 export async function addSaleItem(data: Omit<SaleItem, 'id'>): Promise<SaleItem> { return ins('sale_items', { ...data, id: generateId() } as SaleItem); }
@@ -246,10 +351,16 @@ export async function deletePurchase(id: string): Promise<void> {
   await del('purchases', id);
 }
 export async function getPurchaseItemsByPurchase(purchaseId: string): Promise<PurchaseItem[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase.from('purchase_items') as any).select('*').eq('purchase_id', purchaseId);
-  if (error) throw new Error(error.message);
-  return ((data || []) as any[]).map(coerceRow) as PurchaseItem[];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await (supabase.from('purchase_items') as any).select('*').eq('purchase_id', purchaseId);
+    if (error) throw new Error(error.message);
+    const rows = ((data || []) as any[]).map(coerceRow) as PurchaseItem[];
+    await cacheRows('purchase_items', rows as any[]);
+    return rows;
+  } catch {
+    try { const rows = await (db as any).purchaseItems.where('purchase_id').equals(purchaseId).toArray(); return rows.map(coerceRow) as PurchaseItem[]; } catch { return []; }
+  }
 }
 export async function addPurchaseItem(data: Omit<PurchaseItem, 'id'>): Promise<PurchaseItem> { return ins('purchase_items', { ...data, id: generateId() } as PurchaseItem); }
 export async function deletePurchaseItemsByPurchase(purchaseId: string): Promise<void> {
@@ -292,9 +403,14 @@ export async function getAllDailyCloses(branch?: BranchId | 'all'): Promise<Dail
 export async function getDailyCloses(branch?: BranchId | 'all'): Promise<DailyClose[]> { return getAllDailyCloses(branch); }
 export async function getDailyCloseByDate(businessDate: string, branch?: BranchId): Promise<DailyClose | null> {
   const b = normalizeBranch(branch || 'munuki');
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data } = await (supabase.from('daily_closes') as any).select('*').eq('branch', b).eq('business_date', businessDate).maybeSingle();
-  return data ? coerceRow<DailyClose>(data) : null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await (supabase.from('daily_closes') as any).select('*').eq('branch', b).eq('business_date', businessDate).maybeSingle();
+    if (data) { const row = coerceRow<DailyClose>(data); await cacheRow('daily_closes', row); return row; }
+    return null;
+  } catch {
+    try { const rows = await (db as any).dailyCloses.where('business_date').equals(businessDate).toArray(); const row = rows.find((r:any)=>r.branch===b); return row ? coerceRow<DailyClose>(row) : null; } catch { return null; }
+  }
 }
 export async function addDailyClose(data: any): Promise<DailyClose> {
   const branch = normalizeBranch((data as any).branch || 'munuki');
