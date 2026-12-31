@@ -49,7 +49,9 @@ const INIT_STATEMENTS: string[] = [
     currency TEXT NOT NULL DEFAULT 'SSP', payment_method TEXT NOT NULL DEFAULT 'cash',
     status TEXT NOT NULL DEFAULT 'completed', notes TEXT, amount_paid NUMERIC(12,2),
     change_due NUMERIC(12,2), cash_tendered_ssp NUMERIC(12,2), cash_tendered_usd NUMERIC(12,2),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), branch TEXT NOT NULL DEFAULT 'munuki')`,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), branch TEXT NOT NULL DEFAULT 'munuki',
+    table_name TEXT)`,
+  `ALTER TABLE sales ADD COLUMN IF NOT EXISTS table_name TEXT`,
   `CREATE TABLE IF NOT EXISTS sale_items (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(), sale_id UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
     product_id UUID NOT NULL, variant_id TEXT, quantity INTEGER NOT NULL DEFAULT 1,

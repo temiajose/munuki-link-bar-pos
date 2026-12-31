@@ -31,9 +31,20 @@ function emitChange(table: string) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos-data-changed', { detail: { tables: [table] } }));
 }
 
+function sanitizeRow(row: any) {
+  const out: any = {};
+  for (const [k, v] of Object.entries(row || {})) {
+    if (v === undefined) continue;
+    // Drop nulls to avoid NOT NULL violations; DB defaults/nullable handling stays safe.
+    if (v === null) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 async function ins<T>(table: string, row: T): Promise<T> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase.from(table) as any).upsert(row, { onConflict: 'id' }).select('*').maybeSingle();
+  const { data, error } = await (supabase.from(table) as any).upsert(sanitizeRow(row), { onConflict: 'id' }).select('*').maybeSingle();
   if (error) throw new Error(error.message || `Failed to save ${table}`);
   emitChange(table);
   return ((data as T) || row);
@@ -41,7 +52,7 @@ async function ins<T>(table: string, row: T): Promise<T> {
 
 async function upd(table: string, id: string, patch: Record<string, unknown>): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase.from(table) as any).update(patch).eq('id', id);
+  const { error } = await (supabase.from(table) as any).update(sanitizeRow(patch)).eq('id', id);
   if (error) throw new Error(error.message || `Failed to update ${table}`);
   emitChange(table);
 }
@@ -126,18 +137,40 @@ export async function addSale(sale: Omit<Sale, 'id' | 'created_at'>, items: Omit
     const { error } = await (supabase.from('sale_items') as any).upsert(fullItems, { onConflict: 'id' });
     if (error) throw new Error(error.message);
   }
-  // decrement stock
-  for (const item of fullItems) {
-    const product = await getProductById(item.product_id);
-    if (!product) continue;
-    const nextStock = Math.max(0, Number(product.quantity_in_stock || 0) - Number(item.quantity || 0));
-    const patch: any = { quantity_in_stock: nextStock, updated_at: now() };
-    if (item.variant_id && Array.isArray(product.variants)) {
-      patch.variants = product.variants.map((v: any) => v.id === item.variant_id ? { ...v, quantity: Math.max(0, Number(v.quantity || 0) - Number(item.quantity || 0)) } : v);
+  // decrement stock only for completed sales (open tabs reserve when closed? keep simple: decrement now)
+  if ((sale as any).status !== 'open') {
+    for (const item of fullItems) {
+      const product = await getProductById(item.product_id);
+      if (!product) continue;
+      const nextStock = Math.max(0, Number(product.quantity_in_stock || 0) - Number(item.quantity || 0));
+      const patch: any = { quantity_in_stock: nextStock, updated_at: now() };
+      if (item.variant_id && Array.isArray(product.variants)) {
+        patch.variants = product.variants.map((v: any) => v.id === item.variant_id ? { ...v, quantity: Math.max(0, Number(v.quantity || 0) - Number(item.quantity || 0)) } : v);
+      }
+      await upd('products', product.id, patch);
     }
-    await upd('products', product.id, patch);
   }
   return fullSale;
+}
+
+export async function getOpenTabs(branch?: BranchId | 'all'): Promise<Sale[]> {
+  const rows = await all<Sale>('sales', branch ?? 'munuki', 'created_at', false);
+  return rows.filter((s: any) => s.status === 'open' && s.table_name);
+}
+
+export async function addItemsToSale(saleId: string, items: Omit<SaleItem, 'id' | 'sale_id'>[], branch?: BranchId): Promise<SaleItem[]> {
+  const b = normalizeBranch(branch || 'munuki');
+  const fullItems: SaleItem[] = items.map((item) => ({ ...item, id: generateId(), sale_id: saleId, branch: b } as SaleItem));
+  if (fullItems.length > 0) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error } = await (supabase.from('sale_items') as any).upsert(fullItems, { onConflict: 'id' });
+    if (error) throw new Error(error.message);
+  }
+  return fullItems;
+}
+
+export async function closeSale(saleId: string, patch: Partial<Sale>): Promise<void> {
+  await upd('sales', saleId, { ...patch, status: 'completed' } as any);
 }
 export async function updateSale(id: string, data: Partial<Sale>): Promise<void> { await upd('sales', id, data as any); }
 export async function deleteSale(id: string): Promise<void> {

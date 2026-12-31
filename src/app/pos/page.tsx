@@ -16,6 +16,11 @@ import {
   addExpense,
   deleteExpense,
   decrementStockForSaleItems,
+  getOpenTabs,
+  addItemsToSale,
+  closeSale,
+  getSaleItemsBySale,
+  updateSale,
 } from '@/lib/offline-db';
 import { seedLocalData } from '@/lib/seed-data';
 import { formatCurrency, formatCurrencyPair, convertCurrency, type Currency } from '@/lib/utils';
@@ -30,7 +35,7 @@ import {
 import { variantLabel } from '@/lib/variants';
 import { todayKey } from '@/lib/report-range';
 import { paymentInstructionsText, hasBankDetails, formatTransferAmount } from '@/lib/payment-instructions';
-import type { Product, ProductVariant, Sale, Expense } from '@/types/database';
+import type { Product, ProductVariant, Sale, SaleItem, Expense } from '@/types/database';
 import {
   Search, ShoppingCart, Plus, Minus, Trash2, X,
   CreditCard, Banknote, ArrowRightLeft, User,
@@ -95,8 +100,13 @@ export default function POSPage() {
   const [completedSale, setCompletedSale] = useState<{ sale: Sale; items: CartItem[] } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [variantPicker, setVariantPicker] = useState<Product | null>(null);
-  const [posTab, setPosTab] = useState<'products' | 'expenses'>('products');
+  const [posTab, setPosTab] = useState<'tables' | 'products' | 'expenses'>('tables');
   const [todayExpenses, setTodayExpenses] = useState<Expense[]>([]);
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
+  const [openTabs, setOpenTabs] = useState<Sale[]>([]);
+  const [activeTabSale, setActiveTabSale] = useState<Sale | null>(null);
+  const [activeTabItems, setActiveTabItems] = useState<SaleItem[]>([]);
+  const tables = Array.from({ length: 12 }, (_, i) => `Table ${i + 1}`);
   const [autoCut, setAutoCut] = useState(readAutoCutPreference);
   const [cutNote, setCutNote] = useState('');
   const autoCutRef = useRef(autoCut);
@@ -136,16 +146,24 @@ export default function POSPage() {
     setTodayExpenses(all.filter(e => e.date === today).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')));
   }, [branch]);
 
+  const loadOpenTabs = useCallback(async () => {
+    const tabs = await getOpenTabs(branch);
+    setOpenTabs(tabs as any);
+  }, [branch]);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadProducts();
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadTodayExpenses();
-  }, [loadProducts, loadTodayExpenses]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadOpenTabs();
+  }, [loadProducts, loadTodayExpenses, loadOpenTabs]);
 
   // Live refresh when another device updates product stock or logs an expense in realtime.
   useRemoteRefresh(['products'], loadProducts);
   useRemoteRefresh(['expenses'], loadTodayExpenses);
+  useRemoteRefresh(['sales'], loadOpenTabs);
 
   const categories = useMemo(() => {
     const cats = new Set(products.map(p => p.category));
@@ -228,28 +246,12 @@ export default function POSPage() {
   const cashShort = paymentMethod === 'cash' && (!hasTender || paidAmount < subtotal);
 
   const handlePay = async () => {
-    if (cart.length === 0 || processing || cashShort) return;
+    if ((cart.length === 0 && !activeTabSale) || processing || cashShort) return;
     setProcessing(true);
 
     try {
-      const invoiceNumber = `POS-${Date.now().toString(36).toUpperCase()}`;
-
-      const sale = await addSale({
-        invoice_number: invoiceNumber,
-        customer_id: null,
-        user_id: staffId || '',
-        subtotal,
-        discount: 0,
-        tax: 0,
-        total: subtotal,
-        currency,
-        payment_method: paymentMethod,
-        status: 'completed',
-        notes: null,
-        amount_paid: hasTender ? paidAmount : null,
-        change_due: hasTender ? changeDue : null,
-        branch,
-      } as any, cart.map(item => {
+      const invoiceNumber = activeTabSale?.invoice_number || `POS-${Date.now().toString(36).toUpperCase()}`;
+      const newItems = cart.map(item => {
         const convertedPrice = cartItemConvertedPrice(item, currency, settings.exchangeRate);
         return {
           product_id: item.product.id,
@@ -259,25 +261,60 @@ export default function POSPage() {
           discount: 0,
           total: convertedPrice * item.quantity,
         };
-      }));
+      });
+      const newItemsTotal = newItems.reduce((sum, i) => sum + Number(i.total || 0), 0);
+      const existingTotal = Number((activeTabSale as any)?.total || 0);
+      const finalTotal = activeTabSale ? existingTotal + newItemsTotal : subtotal;
 
-      // The sale is already on the server at this point, so a stock write that
-      // fails must not make the whole sale look failed to the cashier. Stock
-      // can be corrected from Inventory; the money record is committed.
+      let sale: any;
+      if (activeTabSale) {
+        if (newItems.length > 0) {
+          await addItemsToSale(activeTabSale.id, newItems as any, branch);
+        }
+        await updateSale(activeTabSale.id, {
+          subtotal: finalTotal,
+          total: finalTotal,
+          currency,
+          payment_method: paymentMethod,
+          status: 'completed' as any,
+          amount_paid: hasTender ? paidAmount : null,
+          change_due: hasTender ? changeDue : null,
+          table_name: selectedTable || (activeTabSale as any).table_name || null,
+        } as any);
+        sale = { ...activeTabSale, invoice_number: invoiceNumber, total: finalTotal, subtotal: finalTotal, currency, payment_method: paymentMethod, status: 'completed' };
+      } else {
+        sale = await addSale({
+          invoice_number: invoiceNumber,
+          customer_id: null,
+          user_id: staffId || '',
+          subtotal,
+          discount: 0,
+          tax: 0,
+          total: subtotal,
+          currency,
+          payment_method: paymentMethod,
+          status: 'completed',
+          notes: null,
+          amount_paid: hasTender ? paidAmount : null,
+          change_due: hasTender ? changeDue : null,
+          branch,
+          table_name: selectedTable || null,
+        } as any, newItems);
+      }
+
       try {
-        await decrementStockForSaleItems(cart.map(item => ({
-          product_id: item.product.id,
-          variant_id: item.variant?.id ?? null,
-          quantity: item.quantity,
-        })));
+        const stockItems = cart.map(item => ({ product_id: item.product.id, variant_id: item.variant?.id ?? null, quantity: item.quantity }));
+        if (stockItems.length > 0) await decrementStockForSaleItems(stockItems);
       } catch (stockError) {
         console.error('Stock update failed after the sale was saved', stockError);
       }
 
       await refreshCount();
-
+      await loadOpenTabs();
       setCompletedSale({ sale: { ...sale, created_at: new Date().toISOString() }, items: [...cart] });
       setCart([]);
+      setActiveTabSale(null);
+      setActiveTabItems([]);
       setAmountPaid('');
       setShowPayment(false);
       setShowReceipt(true);
@@ -374,6 +411,7 @@ export default function POSPage() {
     }
     receipt += hr + '\n';
     receipt += center('Thank you for your purchase!', W) + '\n';
+    receipt += center('Cyberville: 0922734334', W) + '\n';
     receipt += center('Munuki link Bar POS', W) + '\n';
 
     const printWin = window.open('', '_blank', 'width=280,height=480');
@@ -620,6 +658,70 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
     </div>
   );
 
+  const openTable = async (tableName: string) => {
+    setSelectedTable(tableName);
+    setCart([]);
+    setSearch('');
+    setCategory('all');
+    const existing = openTabs.find((t: any) => t.table_name === tableName && t.status === 'open');
+    if (existing) {
+      setActiveTabSale(existing);
+      const items = await getSaleItemsBySale(existing.id);
+      setActiveTabItems(items);
+    } else {
+      setActiveTabSale(null);
+      setActiveTabItems([]);
+    }
+  };
+
+  const runTab = async () => {
+    if (cart.length === 0 || !selectedTable) return;
+    setProcessing(true);
+    try {
+      const items = cart.map(item => {
+        const { amount, currency: from } = cartItemPricing(item);
+        const unitPrice = convertCurrency(amount, from, 'SSP', settings.exchangeRate);
+        return {
+          product_id: item.product.id,
+          variant_id: item.variant?.id ?? null,
+          quantity: item.quantity,
+          unit_price: unitPrice,
+          discount: 0,
+          total: unitPrice * item.quantity,
+        };
+      });
+      const total = items.reduce((sum, i) => sum + i.total, 0);
+      if (activeTabSale) {
+        await addItemsToSale(activeTabSale.id, items as any, branch);
+        const newTotal = Number((activeTabSale as any).total || 0) + total;
+        await updateSale(activeTabSale.id, { status: 'open' as any, total: newTotal, subtotal: newTotal, table_name: selectedTable, payment_method: 'credit', currency: 'SSP' } as any);
+      } else {
+        await addSale({
+          invoice_number: `TAB-${Date.now().toString().slice(-6)}`,
+          customer_id: null,
+          user_id: staffId,
+          subtotal: total,
+          discount: 0,
+          tax: 0,
+          total,
+          currency: 'SSP',
+          payment_method: 'credit',
+          status: 'open' as any,
+          notes: `Tab for ${selectedTable}`,
+          amount_paid: 0,
+          change_due: 0,
+          branch,
+          table_name: selectedTable,
+        } as any, items as any);
+      }
+      setCart([]);
+      await loadOpenTabs();
+      await openTable(selectedTable);
+    } finally {
+      setProcessing(false);
+    }
+  };
+
   const cartFooterBlock = (onPay?: () => void) => (
     <div className="border-t border-gray-200 p-3 shrink-0">
       <div className="flex justify-between text-sm mb-1">
@@ -630,13 +732,24 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
         <span>Total</span>
         <span className="text-primary">{formatCurrency(subtotal, currency)}</span>
       </div>
-      <button
-        onClick={() => { if (cart.length > 0) { onPay?.(); setShowPayment(true); } }}
-        disabled={cart.length === 0}
-        className="w-full py-3 rounded-xl bg-primary text-white font-bold text-sm hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        Pay {cart.length > 0 ? formatCurrency(subtotal, currency) : ''}
-      </button>
+      <div className="flex gap-2">
+        {selectedTable && (
+          <button
+            onClick={runTab}
+            disabled={cart.length === 0 || processing}
+            className="flex-1 py-3 rounded-xl bg-amber-500 text-white font-bold text-sm hover:bg-amber-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {processing ? 'Saving...' : 'Run Tab'}
+          </button>
+        )}
+        <button
+          onClick={() => { if (cart.length > 0 || activeTabSale) { onPay?.(); setShowPayment(true); } }}
+          disabled={(cart.length === 0 && !activeTabSale) || processing}
+          className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Pay {cart.length > 0 ? formatCurrency(subtotal, currency) : (activeTabSale ? formatCurrency(Number((activeTabSale as any).total || 0), ((activeTabSale as any).currency || 'SSP')) : '')}
+        </button>
+      </div>
     </div>
   );
 
@@ -691,6 +804,14 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
             <div className="bg-white border-b border-gray-200 px-3 pt-2 shrink-0">
               <div className="flex gap-1 rounded-xl bg-gray-100 p-1">
                 <button
+                  onClick={() => setPosTab('tables')}
+                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    posTab === 'tables' ? 'bg-primary text-white shadow' : 'text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  Tables
+                </button>
+                <button
                   onClick={() => setPosTab('products')}
                   className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                     posTab === 'products' ? 'bg-primary text-white shadow' : 'text-gray-600 hover:bg-gray-200'
@@ -709,8 +830,49 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
               </div>
             </div>
 
-            {posTab === 'products' ? (
+            {posTab === 'tables' ? (
+              <div className="flex-1 overflow-y-auto p-4">
+                <div className="mb-4">
+                  <h2 className="text-lg font-bold text-gray-900">Tables</h2>
+                  <p className="text-sm text-gray-500">Select a table to open an order. Occupied tables have a running tab.</p>
+                  {selectedTable && (
+                    <div className="mt-2 text-sm text-primary font-medium">Current table: {selectedTable}</div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {tables.map((t) => {
+                    const tab = openTabs.find((x: any) => x.table_name === t && x.status === 'open');
+                    const occupied = !!tab;
+                    return (
+                      <button
+                        key={t}
+                        onClick={async () => { await openTable(t); setPosTab('products'); }}
+                        className={`rounded-2xl border p-4 text-left transition-all ${occupied ? 'border-amber-400 bg-amber-50 shadow-sm' : 'border-gray-200 bg-white hover:border-primary/40 hover:bg-gray-50'}`}
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="font-bold text-gray-900">{t}</span>
+                          <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${occupied ? 'bg-amber-200 text-amber-900' : 'bg-green-100 text-green-700'}`}>
+                            {occupied ? 'Occupied' : 'Free'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-gray-500">
+                          {occupied ? `Running tab: ${formatCurrency(Number((tab as any).total || 0), ((tab as any).currency || 'SSP'))}` : 'No open tab'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : posTab === 'products' ? (
             <>
+            {selectedTable && (
+              <div className="bg-amber-50 border-b border-amber-200 px-3 py-2 flex items-center gap-2 shrink-0">
+                <span className="text-sm font-medium text-amber-900">Table: {selectedTable}</span>
+                {activeTabSale && <span className="text-xs text-amber-700">(running tab {formatCurrency(Number((activeTabSale as any).total || 0), ((activeTabSale as any).currency || 'SSP'))})</span>}
+                <div className="flex-1" />
+                <button onClick={() => { setSelectedTable(null); setActiveTabSale(null); setActiveTabItems([]); setCart([]); setPosTab('tables'); }} className="text-xs px-2 py-1 rounded bg-white border border-amber-300 text-amber-800">Back to Tables</button>
+              </div>
+            )}
             {/* Search + Filters */}
             <div className="p-3 bg-white border-b border-gray-200 flex flex-col sm:flex-row gap-2 shrink-0">
               <div className="relative flex-1">
@@ -1204,6 +1366,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                   )}
                   <div className="border-t border-dashed border-gray-300 mt-3 pt-2">
                     <div className="text-center text-gray-700 text-[10px]">Thank you for your purchase!</div>
+                    <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville: 0922734334</div>
                     <div className="text-center text-gray-600 text-[9px] mt-0.5">Munuki link Bar POS</div>
                     <div className="text-center text-[9px] text-gray-400 mt-2">- - -  ✂  - - -</div>
                   </div>
