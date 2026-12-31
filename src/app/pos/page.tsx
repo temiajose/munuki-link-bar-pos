@@ -106,6 +106,7 @@ export default function POSPage() {
   const [openTabs, setOpenTabs] = useState<Sale[]>([]);
   const [activeTabSale, setActiveTabSale] = useState<Sale | null>(null);
   const [activeTabItems, setActiveTabItems] = useState<SaleItem[]>([]);
+  const canAuthorizePayment = user?.role === 'cashier' || user?.role === 'owner';
   const tables = settings.tables && settings.tables.length > 0 ? settings.tables : Array.from({ length: 30 }, (_, i) => `Table ${i + 1}`);
   const [autoCut, setAutoCut] = useState(readAutoCutPreference);
   const [cutNote, setCutNote] = useState('');
@@ -249,6 +250,10 @@ export default function POSPage() {
 
   const handlePay = async () => {
     if ((cart.length === 0 && !activeTabSale) || processing) return;
+    if (user?.role !== 'cashier' && user?.role !== 'owner') {
+      alert('Only the cashier can authorize that payment has been received.');
+      return;
+    }
     if (activeTabSale && user?.role !== 'owner') {
       const creator = String((activeTabSale as any).user_id || '');
       if (creator && creator !== staffId) {
@@ -765,7 +770,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
           </button>
         )}
         <button
-          onClick={() => { if (cart.length > 0 || activeTabSale) { onPay?.(); setShowPayment(true); } }}
+          onClick={() => { if (!canAuthorizePayment) { alert('Only the cashier can authorize that payment has been received.'); return; } if (cart.length > 0 || activeTabSale) { onPay?.(); setShowPayment(true); } }}
           disabled={(cart.length === 0 && !activeTabSale) || processing}
           className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
@@ -1051,7 +1056,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 View Cart
               </button>
               <button
-                onClick={() => setShowPayment(true)}
+                onClick={() => { if (!canAuthorizePayment) { alert('Only the cashier can authorize that payment has been received.'); return; } setShowPayment(true); }}
                 disabled={cart.length === 0 && !activeTabSale}
                 className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm active:scale-[0.98] disabled:opacity-50"
               >
