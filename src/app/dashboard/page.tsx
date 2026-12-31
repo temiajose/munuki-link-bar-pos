@@ -15,8 +15,8 @@ import {
   getTotalStockValue,
   getTopSellingProducts,
 } from '@/lib/offline-db';
+import { SHOP_TIME_ZONE, shopNow } from '@/lib/clock';
 import { dateKey, todayKey } from '@/lib/report-range';
-import { seedLocalData } from '@/lib/seed-data';
 import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
 import { useSettingsStore } from '@/lib/settings-store';
@@ -50,7 +50,6 @@ export default function DashboardPage() {
   >([]);
 
   const load = useCallback(async () => {
-    await seedLocalData();
 
     const [
       allProducts,
@@ -135,7 +134,7 @@ export default function DashboardPage() {
     };
   }, [todaySales, todayExpenses, exchangeRate]);
 
-  const recentSales = useMemo(() => sales.slice(0, 5), [sales]);
+  const recentSales = useMemo(() => sales.filter((s) => s.status === 'completed').slice(0, 5), [sales]);
 
   const recentSalesTotal = useMemo(
     () =>
@@ -191,7 +190,8 @@ export default function DashboardPage() {
             <div>
               <h1 className="text-2xl font-bold text-foreground">Dashboard</h1>
               <p className="text-sm text-muted-foreground">
-                {new Date().toLocaleDateString('en-NG', {
+                {shopNow().toLocaleDateString('en-NG', {
+                  timeZone: SHOP_TIME_ZONE,
                   weekday: 'long',
                   year: 'numeric',
                   month: 'long',
@@ -304,7 +304,7 @@ export default function DashboardPage() {
                   <div className="space-y-2">
                     <p className="text-sm text-muted-foreground flex items-center gap-2">
                       <span className="inline-block h-2 w-2 rounded-full bg-primary" />
-                      Net Profit
+                      Sales less expenses
                     </p>
                     <p
                       className={`text-xl font-bold ${
@@ -473,7 +473,7 @@ export default function DashboardPage() {
                             )}
                           </div>
                           <p className="text-sm font-medium truncate">
-                            {sale.notes || 'Walk-in Customer'}
+                            {sale.customer_name || sale.table_name || 'Walk-in'}
                           </p>
                           <p className="text-xs text-muted-foreground">
                             {formatDate(sale.created_at)}

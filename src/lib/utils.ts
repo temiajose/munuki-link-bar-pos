@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { v4 as uuidv4 } from 'uuid';
+import { SHOP_TIME_ZONE } from '@/lib/clock';
 import type { Sale } from '@/types/database';
 
 export function cn(...inputs: ClassValue[]) {
@@ -9,15 +10,6 @@ export function cn(...inputs: ClassValue[]) {
 
 export function generateId(): string {
   return uuidv4();
-}
-
-export function generateInvoiceNumber(prefix: string): string {
-  const date = new Date();
-  const dateStr = date.getFullYear().toString().slice(-2) +
-    String(date.getMonth() + 1).padStart(2, '0') +
-    String(date.getDate()).padStart(2, '0');
-  const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
-  return `${prefix}-${dateStr}-${random}`;
 }
 
 export type Currency = 'SSP' | 'USD';
@@ -95,6 +87,7 @@ export function formatUsdFirst(amount: number, currency: Currency, rate: number)
 
 export function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString('en-NG', {
+    timeZone: SHOP_TIME_ZONE,
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -103,6 +96,7 @@ export function formatDate(dateStr: string): string {
 
 export function formatDateTime(dateStr: string): string {
   return new Date(dateStr).toLocaleString('en-NG', {
+    timeZone: SHOP_TIME_ZONE,
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -110,110 +104,6 @@ export function formatDateTime(dateStr: string): string {
     minute: '2-digit',
   });
 }
-
-export const DEFAULT_LOGO_PATH = '';
-
-export function resolveLogoUrl(logoBase64: string | null): string {
-  return logoBase64 || '';
-}
-
-/** Brand wordmark printed at the top of every receipt. */
-export const RECEIPT_BRAND = 'MUNUKI LINK BAR';
-
-/**
- * The shop's own name, as configured in Settings, printed under the brand
- * wordmark.
- */
-export function receiptStoreLine(storeName?: string | null): string {
-  const name = (storeName || '').trim();
-  if (!name) return '';
-  return name.toUpperCase() === RECEIPT_BRAND ? '' : name;
-}
-
-/** Bold, upright, centred brand line. No logo image on receipts. */
-export function receiptHeaderBlock(storeName?: string | null): string {
-  const store = receiptStoreLine(storeName);
-  return `<div class="brand">${RECEIPT_BRAND}</div>${store ? `<div class="store-name">${escapeHtml(store)}</div>` : ''}`;
-}
-
-/** Escapes text interpolated into the print window's markup. */
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-/**
- * Thermal printers cannot print within roughly the top 8mm of the roll, and the
- * browser's print pipeline hands the page straight to the driver, so whatever
- * sits at the very top of the page is fed past the print head and lost. The
- * receipt used to lose the MUNUKI LINK BAR wordmark and the first line of the shop
- * address this way. This spacer burns that dead zone with blank paper so the
- * shop name and address always make it onto the receipt.
- */
-export const RECEIPT_TOP_LEAD = '<div class="top-lead"></div>';
-
-/**
- * Blank paper below the receipt so the printer's own cutter has something to
- * grab, and to keep the cut line clear of the last line of text. Only used when
- * auto-cut is off: with auto-cut on, `sendPaperCut` feeds the paper over
- * ESC/POS before cutting, and printing this spacer as well fed it twice.
- */
-export const RECEIPT_CUT_FEED = '<div class="cut-feed"></div>';
-
-export const RECEIPT_PRINT_CSS = `
-@page { size: 72mm auto; margin: 0; }
-* { margin: 0; padding: 0; box-sizing: border-box; }
-/* 9px monospace keeps the 48-column receipt inside a 72mm roll. */
-body {
-  font-family: 'Menlo', 'DejaVu Sans Mono', 'Courier New', monospace;
-  font-size: 9px;
-  font-weight: 600;
-  line-height: 1.3;
-  width: 72mm;
-  padding: 1.2mm;
-  color: #000;
-  background: #fff;
-}
-/* Clears the printer's non-printable top edge so the header is not cropped.
-   This is the only top spacing that applies to every print path, because the
-   page is printed with @page margin 0 and therefore starts at the very
-   physical edge of the paper. A thermal roll cannot print within roughly
-   10-15mm of the tear bar, so the previous 9mm sat inside the dead zone and
-   cropped the shop name on every receipt. 20mm is a real gap that clears it
-   with room to spare on 58mm and 80mm stock, whatever the driver does with
-   the margins. */
-.top-lead { height: 4mm; }
-.brand {
-  font-family: Arial, Helvetica, sans-serif;
-  font-weight: 800;
-  font-style: normal;
-  font-size: 14pt;
-  line-height: 1.1;
-  letter-spacing: 0.2em;
-  text-indent: 0.2em;
-  text-align: center;
-  text-transform: uppercase;
-  margin: 0 0 1mm;
-  color: #000;
-}
-/* The trading name, so the receipt says who issued it. */
-.store-name {
-  font-family: Arial, Helvetica, sans-serif;
-  font-weight: 700;
-  font-size: 8.5pt;
-  line-height: 1.2;
-  text-align: center;
-  text-transform: uppercase;
-  margin: 0 0 1.5mm;
-  color: #000;
-}
-pre { white-space: pre; margin: 0; }
-table { width: 100%; border-collapse: collapse; }
-.cut-feed { height: 14mm; }
-`;
 
 /**
  * Opens a new window's print dialog only after any embedded images have

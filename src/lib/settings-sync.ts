@@ -18,6 +18,12 @@ function setLastSyncedAt(ts: number) {
   window.localStorage.setItem(LAST_SYNC_LS, String(ts));
 }
 
+/** Changed on this device while the server could not be reached. */
+export function settingsUnsent(): boolean {
+  const role = useAuthStore.getState().user?.role;
+  return (role === 'owner' || role === 'manager') && (useSettingsStore.getState().updatedAt || 0) > getLastSyncedAt();
+}
+
 export async function syncSettings(): Promise<string | null> {
   try {
     const isAdmin = useAuthStore.getState().user?.role === 'owner' || useAuthStore.getState().user?.role === 'manager';

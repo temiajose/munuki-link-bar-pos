@@ -47,7 +47,8 @@ function fail(error: { message: string; code?: string } | null, status?: number)
   const message = status === 0 && /abort/i.test(error.message)
     ? 'The server did not answer in time. Check the connection and try again.'
     : error.message || 'The server rejected the change.';
-  if (typeof window !== 'undefined') {
+  // Unreachable is handled by whoever is saving; only a refusal is news here.
+  if (typeof window !== 'undefined' && status !== 0) {
     window.dispatchEvent(new CustomEvent(SERVER_WRITE_ERROR_EVENT, { detail: { message } }));
   }
   throw new ServerWriteError(message, { code: error.code, status });

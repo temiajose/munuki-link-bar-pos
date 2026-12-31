@@ -16,7 +16,6 @@ import { useSettingsStore } from '@/lib/settings-store';
 import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
 import { getAllExpenses, addExpense, updateExpense, deleteExpense } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
 import type { Expense } from '@/types/database';
 
 const expenseCategories = [
@@ -52,7 +51,6 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(true);
 
   const loadData = useCallback(async () => {
-    await seedLocalData();
     const data = await getAllExpenses(branch);
     setExpenses(data);
     setLoading(false);

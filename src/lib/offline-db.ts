@@ -1,8 +1,12 @@
-import { supabase } from '@/lib/supabase';
-import { db } from '@/lib/db';
-import type { Product, Supplier, Customer, Sale, SaleItem, Purchase, PurchaseItem, Expense, Staff, Payroll, Budget, AuditLog, DailyClose } from '@/types/database';
-import { generateId } from '@/lib/utils';
-import { normalizeProduct, normalizeProductVariants, variantCost } from '@/lib/variants';
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import type { Table } from 'dexie';
+import { callApi, supabase, type Result } from '@/lib/supabase';
+import { db, type OutboxItem } from '@/lib/db';
+import { shopNow } from '@/lib/clock';
+import { logAudit } from '@/lib/audit';
+import type { Product, Supplier, Customer, Sale, SaleItem, Purchase, Expense, Staff, Payroll, Budget, AuditLog, DailyClose, CreditPayment } from '@/types/database';
+import { convertCurrency, generateId } from '@/lib/utils';
+import { normalizeProduct } from '@/lib/variants';
 import { normalizeBranch, type BranchId } from '@/lib/branches';
 import { v5 as uuidv5 } from 'uuid';
 
@@ -10,17 +14,17 @@ const DAILY_CLOSE_NAMESPACE = 'a0000000-0000-4000-8000-0000000000cc';
 function dailyCloseId(branch: BranchId, businessDate: string): string {
   return uuidv5(`munuki-link-bar-pos:daily-close:${branch}:${businessDate}`, DAILY_CLOSE_NAMESPACE);
 }
-function now() { return new Date().toISOString(); }
+const now = () => shopNow().toISOString();
 
 const NUMERIC_FIELDS = new Set([
   'unit_price','cost_price','quantity_in_stock','reorder_level','alert_days',
-  'subtotal','discount','tax','total','amount_paid','change_due','cash_tendered_ssp','cash_tendered_usd',
+  'subtotal','discount','tax','total','amount_paid','change_due',
   'amount','spent','salary','base_salary','allowances','deductions','net_pay',
-  'quantity','unit_cost',
+  'quantity','unit_cost','change',
   'sales_total_ssp','sales_total_usd','cash_ssp','cash_usd','transfer_ssp','transfer_usd','card_ssp','card_usd','credit_ssp','credit_usd',
+  'credit_repaid_ssp','credit_repaid_usd',
   'expenses_total_ssp','expenses_total_usd','purchases_total_ssp','purchases_total_usd',
   'invoice_count','opening_float_ssp','opening_float_usd','expected_cash_ssp','expected_cash_usd','counted_cash_ssp','counted_cash_usd','variance_ssp','variance_usd',
-  'exchange_rate',
 ]);
 
 function coerceRow<T>(row: any): T {
@@ -36,340 +40,514 @@ function coerceRow<T>(row: any): T {
 }
 
 const TABLE_MAP: Record<string, string> = {
-  products:'products', sales:'sales', sale_items:'saleItems', expenses:'expenses', customers:'customers', suppliers:'suppliers',
-  purchases:'purchases', purchase_items:'purchaseItems', staff:'staff', payroll:'payroll', daily_closes:'dailyCloses', settings:'settingsCache'
+  products: 'products', sales: 'sales', sale_items: 'saleItems', expenses: 'expenses', customers: 'customers', suppliers: 'suppliers',
+  purchases: 'purchases', purchase_items: 'purchaseItems', staff: 'staff', payroll: 'payroll', daily_closes: 'dailyCloses',
+  credit_payments: 'creditPayments',
 };
 
-function localTable(name: string): any {
-  const key = TABLE_MAP[name] || name;
-  return (db as any)[key];
+function localTable(name: string): Table<any, string> | null {
+  const key = TABLE_MAP[name];
+  return key ? (db as any)[key] : null;
 }
 
-async function cacheRows(table: string, rows: any[]) {
-  try { const t = localTable(table); if (t?.bulkPut) await t.bulkPut(rows); } catch {}
+/** The server refused, or could not be reached. The message is meant for the cashier. */
+export class SaveError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
-async function cacheRow(table: string, row: any) { if (row?.id) await cacheRows(table, [row]); }
-async function removeCached(table: string, id: string) { try { const t = localTable(table); if (t?.delete) await t.delete(id); } catch {} }
 
-async function readCache<T>(table: string, branch?: BranchId | 'all'): Promise<T[]> {
+/**
+ * Worth keeping and sending again: no answer, a server fault, or a session that
+ * ran out. A refusal is not, because the same request would be refused again.
+ */
+const canRetry = (status: number | undefined) => !status || status === 401 || status === 429 || status >= 500;
+
+export type SyncState = { pending: number; refused: OutboxItem[]; needsLogin: boolean; online: boolean };
+let state: SyncState = { pending: 0, refused: [], needsLogin: false, online: true };
+const listeners = new Set<() => void>();
+export const getSyncState = () => state;
+export function onSyncState(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+function setState(patch: Partial<SyncState>) {
+  const next = { ...state, ...patch };
+  if (JSON.stringify(next) === JSON.stringify(state)) return;
+  state = next;
+  listeners.forEach((fn) => fn());
+}
+let failedAt = 0;
+/**
+ * WiFi with no internet behind it answers nothing and takes seconds to say so.
+ * After one failure the till works from this device at once and leaves the
+ * checking to the background sync, instead of making each tap wait.
+ */
+const knownOffline = () => !state.online && Date.now() - failedAt < 30_000;
+const UNREACHABLE: Result = { data: null, error: { message: 'No connection to the server.' }, status: 0 };
+
+/** The server knows this device as someone else, e.g. after a change of staff while offline. */
+export const setNeedsLogin = (needsLogin: boolean) => setState({ needsLogin });
+
+export function noteAnswer(status: number | undefined) {
+  if (!status) { failedAt = Date.now(); setState({ online: false }); return; }
+  setState(status === 401 ? { online: true, needsLogin: true } : { online: true });
+}
+
+async function countOutbox() {
   try {
-    const t = localTable(table);
-    if (!t?.toArray) return [];
-    let rows = await t.toArray();
-    if (branch && branch !== 'all') rows = rows.filter((r: any) => !r.branch || r.branch === normalizeBranch(branch));
-    return rows.map(coerceRow) as T[];
+    const rows = await db.outbox.toArray();
+    setState({ pending: rows.filter((r) => !r.error).length, refused: rows.filter((r) => r.error) });
+  } catch { /* storage blocked */ }
+}
+
+/** Throws when even this device cannot keep it: silence here is how sales were lost. */
+async function enqueue(table: string, op: OutboxItem['op'], payload: any): Promise<void> {
+  try {
+    await db.outbox.put({ id: generateId(), table, op, payload, created_at: now() });
+  } catch {
+    throw new SaveError('No connection, and this device could not store the entry. Write it down and try again.', 0);
+  }
+  await countOutbox();
+}
+
+/** Queue entries written by versions that sent a sale header without its lines. */
+async function upgradeLegacy(item: OutboxItem): Promise<any | null> {
+  if (item.table !== 'sales') return null;
+  const row = { ...(await db.sales.get(item.payload.id)), ...item.payload };
+  if (!row.invoice_number) return null;
+  return { op: 'save', legacy: true, queued: true, items: [], sale: { ...row, notes: 'Saved offline by an older version without its items' } };
+}
+
+async function send(item: OutboxItem): Promise<Result> {
+  if (item.op === 'sale' || item.op === 'action') return callApi('/api/sales', item.payload);
+  if (item.op === 'stock') return callApi('/api/stock', item.payload);
+  const legacy = await upgradeLegacy(item);
+  if (legacy) return callApi('/api/sales', legacy);
+  if (item.op === 'delete') return supabase.from(item.table).delete().eq('id', item.payload.id);
+  if (item.op === 'update') {
+    const { id, ...changes } = item.payload;
+    return supabase.from(item.table).update(changes).eq('id', id);
+  }
+  return supabase.from(item.table).upsert(item.payload, { onConflict: 'id' });
+}
+
+let flushing: Promise<number> | null = null;
+
+/** Sends what was kept while offline, oldest first. Never runs twice at once. */
+export function flushOutbox(): Promise<number> {
+  flushing ??= (async () => {
+    let sent = 0;
+    const touched = new Set<string>();
+    try {
+      const items = await db.outbox.orderBy('created_at').toArray();
+      for (const item of items) {
+        if (item.error) continue;
+        const { error, status } = await send(item);
+        noteAnswer(status);
+        if (!error) {
+          await db.outbox.delete(item.id);
+          sent++;
+        } else if (canRetry(status)) {
+          break;
+        } else if (status === 403 && (item.op === 'action' || item.op === 'stock')) {
+          // Done offline by a manager, sent while an attendant is signed in.
+          // It waits for the manager rather than being thrown out.
+          setState({ needsLogin: true });
+          continue;
+        } else {
+          // Kept and shown, and the rest of the queue moves on. One bad entry
+          // used to block everything recorded after it.
+          await db.outbox.update(item.id, { error: error.message });
+        }
+        touched.add(item.op === 'sale' || item.op === 'action' ? 'sales' : item.op === 'stock' ? 'products' : item.table);
+      }
+    } catch { /* storage blocked */ } finally {
+      await countOutbox();
+      flushing = null;
+    }
+    if (touched.size) emitChange([...touched, 'products']);
+    return sent;
+  })();
+  return flushing;
+}
+
+export async function retryRefused(id: string): Promise<void> {
+  const item = await db.outbox.get(id);
+  if (!item) return;
+  // Items rung up offline for a tab that was paid meanwhile elsewhere: they go
+  // on a tab of their own, since that customer still owes for them.
+  const payload = item.op === 'sale' && /already closed/.test(item.error || '')
+    ? { ...item.payload, sale: { ...item.payload.sale, id: generateId(), invoice_number: `${item.payload.sale.invoice_number}-B`, total: 0 } }
+    : item.payload;
+  await db.outbox.put({ id: item.id, table: item.table, op: item.op, payload, created_at: item.created_at });
+  await flushOutbox();
+}
+export async function discardRefused(id: string): Promise<void> {
+  const item = await db.outbox.get(id);
+  await db.outbox.delete(id);
+  if (item) await logAudit('delete', 'sale', null, item.payload?.sale?.invoice_number || item.table, `Discarded an entry the server refused: ${item.error}`);
+  await countOutbox();
+}
+
+/** Ids this device has changed but not yet sent, which the server's copy lacks. */
+async function unsentIds(table: string): Promise<{ keep: Set<string>; gone: Set<string> }> {
+  const keep = new Set<string>();
+  const gone = new Set<string>();
+  for (const item of await db.outbox.toArray()) {
+    if (item.op === 'sale') {
+      if (table === 'sales') keep.add(item.payload.sale.id);
+      if (table === 'sale_items') for (const i of item.payload.items) keep.add(i.id);
+      if (table === 'products') for (const i of item.payload.items) keep.add(i.product_id);
+    } else if (item.op === 'action') {
+      const a = item.payload;
+      if (table === 'sales') keep.add(a.sale_id);
+      if (table === 'sale_items' && a.op === 'void_item') gone.add(a.item_id);
+      if (table === 'credit_payments' && a.op === 'credit_payment') keep.add(a.id);
+      if (table === 'products') for (const id of a.products ?? []) keep.add(id);
+    } else if (item.op === 'stock') {
+      if (table === 'products') keep.add(item.payload.product_id);
+      if (table === 'purchases') keep.add(item.payload.id);
+    } else if (item.table === table) {
+      (item.op === 'delete' ? gone : keep).add(item.payload.id);
+    }
+  }
+  return { keep, gone };
+}
+
+async function readCache<T>(table: string, where?: (r: any) => boolean): Promise<T[]> {
+  try {
+    const rows = await localTable(table)?.toArray() ?? [];
+    return (where ? rows.filter(where) : rows).map(coerceRow) as T[];
   } catch { return []; }
 }
 
-async function enqueue(table: string, op: 'upsert'|'delete', payload: any) {
-  try {
-    await db.outbox.put({ id: generateId(), table, op, payload, created_at: new Date().toISOString() });
-  } catch {}
-}
+const sorted = <T,>(rows: T[], col?: string, asc = false): T[] => col
+  ? [...rows].sort((a: any, b: any) => String(a[col] ?? '').localeCompare(String(b[col] ?? '')) * (asc ? 1 : -1))
+  : rows;
 
-export async function flushOutbox(): Promise<number> {
-  let flushed = 0;
+/**
+ * Reads from the server, falling back to this device's copy when it cannot be
+ * reached. Entries still waiting to be sent are laid over the server's answer,
+ * so a sale made offline does not disappear from the screen in between.
+ */
+async function all<T>(table: string, orderCol?: string, asc = false): Promise<T[]> {
+  const offline = knownOffline();
+  if (state.pending && !offline) await flushOutbox();
+  const { data, error, status } = offline ? UNREACHABLE : await supabase.from(table).select('*') as Result;
+  if (!offline) noteAnswer(status);
+  if (error) {
+    // A refusal means this role may not see it; stale rows would be a leak.
+    return canRetry(status) ? sorted(await readCache<T>(table), orderCol, asc) : [];
+  }
+  let rows = ((data || []) as any[]).map(coerceRow) as any[];
   try {
-    const items = await db.outbox.orderBy('created_at').toArray();
-    for (const item of items) {
-      try {
-        if (item.op === 'upsert') {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const { error } = await (supabase.from(item.table as any) as any).upsert(item.payload, { onConflict: 'id' });
-          if (error) throw error;
-        } else {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const { error } = await (supabase.from(item.table as any) as any).delete().eq('id', item.payload.id);
-          if (error) throw error;
-        }
-        await db.outbox.delete(item.id);
-        flushed++;
-      } catch {
-        break; // stop on first failure (likely offline)
-      }
+    const { keep, gone } = await unsentIds(table);
+    if (keep.size || gone.size) {
+      const mine = await readCache<any>(table, (r) => keep.has(r.id));
+      const ids = new Set(mine.map((r) => r.id));
+      rows = [...rows.filter((r) => !ids.has(r.id) && !gone.has(r.id)), ...mine];
     }
-  } catch {}
-  return flushed;
+    const t = localTable(table);
+    // Replaced, not merged: a row deleted on another till has to go here too.
+    if (t) await db.transaction('rw', t, async () => { await t.clear(); await t.bulkPut(rows); });
+  } catch { /* storage blocked: the page still has the rows */ }
+  return sorted(rows as T[], orderCol, asc);
 }
 
-async function all<T>(table: string, branch?: BranchId | 'all', orderCol?: string, asc = false): Promise<T[]> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let q: any = (supabase.from(table) as any).select('*');
-    if (branch && branch !== 'all') q = q.eq('branch', normalizeBranch(branch));
-    if (orderCol) q = q.order(orderCol, { ascending: asc });
-    const { data, error } = await q;
-    if (error) throw new Error(error.message || `Failed to load ${table}`);
-    const rows = ((data || []) as any[]).map(coerceRow) as T[];
-    await cacheRows(table, rows as any[]);
-    void flushOutbox();
-    return rows;
-  } catch {
-    const cached = await readCache<T>(table, branch);
-    if (orderCol) cached.sort((a:any,b:any)=> String(a?.[orderCol]||'').localeCompare(String(b?.[orderCol]||'')) * (asc ? 1 : -1));
-    return cached;
-  }
+function emitChange(tables: string[]) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos-data-changed', { detail: { tables } }));
 }
+export { emitChange };
 
-async function one<T>(table: string, id: string): Promise<T | undefined> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data } = await (supabase.from(table) as any).select('*').eq('id', id).maybeSingle();
-    if (data) { const row = coerceRow<T>(data); await cacheRow(table, row); return row; }
-    return undefined;
-  } catch {
-    try { const t = localTable(table); const row = t?.get ? await t.get(id) : undefined; return row ? coerceRow<T>(row) : undefined; } catch { return undefined; }
-  }
-}
-
-function emitChange(table: string) {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pos-data-changed', { detail: { tables: [table] } }));
-}
-
-function sanitizeRow(row: any) {
-  const out: any = {};
-  for (const [k, v] of Object.entries(row || {})) {
-    if (v === undefined) continue;
-    if (v === null) continue;
-    out[k] = v;
-  }
-  return out;
-}
+const withoutUndefined = (row: any) => Object.fromEntries(Object.entries(row || {}).filter(([, v]) => v !== undefined));
 
 async function ins<T>(table: string, row: T): Promise<T> {
-  const clean = sanitizeRow(row);
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data, error } = await (supabase.from(table) as any).upsert(clean, { onConflict: 'id' }).select('*').maybeSingle();
-    if (error) throw new Error(error.message || `Failed to save ${table}`);
-    const saved = ((data as T) || (clean as T));
-    await cacheRow(table, saved);
-    emitChange(table);
-    void flushOutbox();
-    return saved;
-  } catch {
-    await cacheRow(table, clean);
+  const clean = withoutUndefined(row);
+  const offline = knownOffline() || state.pending > 0;
+  const { data, error, status } = offline ? UNREACHABLE : await supabase.from(table).upsert(clean, { onConflict: 'id' }) as Result;
+  if (!offline) noteAnswer(status);
+  if (error) {
+    if (!canRetry(status)) throw new SaveError(error.message, status || 0, error.code);
     await enqueue(table, 'upsert', clean);
-    emitChange(table);
-    return clean as T;
   }
+  const saved = coerceRow<T>(data || clean);
+  await localTable(table)?.put(saved).catch(() => undefined);
+  emitChange([table]);
+  return saved;
 }
 
 async function upd(table: string, id: string, patch: Record<string, unknown>): Promise<void> {
-  const clean = sanitizeRow(patch);
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase.from(table) as any).update(clean).eq('id', id);
-    if (error) throw new Error(error.message || `Failed to update ${table}`);
-    try { const t = localTable(table); if (t?.update) await t.update(id, clean); } catch {}
-    emitChange(table);
-    void flushOutbox();
-  } catch {
-    try { const t = localTable(table); if (t?.update) await t.update(id, clean); } catch {}
-    await enqueue(table, 'upsert', { id, ...clean });
-    emitChange(table);
+  const clean = withoutUndefined(patch);
+  delete (clean as any).id;
+  const offline = knownOffline() || state.pending > 0;
+  const { error, status } = offline ? UNREACHABLE : await supabase.from(table).update(clean).eq('id', id) as Result;
+  if (!offline) noteAnswer(status);
+  if (error) {
+    if (!canRetry(status)) throw new SaveError(error.message, status || 0, error.code);
+    await enqueue(table, 'update', { id, ...clean });
   }
+  await localTable(table)?.update(id, clean).catch(() => undefined);
+  emitChange([table]);
 }
 
 async function del(table: string, id: string): Promise<void> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase.from(table) as any).delete().eq('id', id);
-    if (error) throw new Error(error.message || `Failed to delete ${table}`);
-    await removeCached(table, id);
-    emitChange(table);
-    void flushOutbox();
-  } catch {
-    await removeCached(table, id);
+  const offline = knownOffline() || state.pending > 0;
+  const { error, status } = offline ? UNREACHABLE : await supabase.from(table).delete().eq('id', id) as Result;
+  if (!offline) noteAnswer(status);
+  if (error) {
+    if (!canRetry(status)) throw new SaveError(error.message, status || 0, error.code);
     await enqueue(table, 'delete', { id });
-    emitChange(table);
   }
+  await localTable(table)?.delete(id).catch(() => undefined);
+  emitChange([table]);
 }
 
-export async function getAllProducts(branch?: BranchId | 'all'): Promise<Product[]> {
-  return (await all<Product>('products', branch ?? 'munuki')).map(normalizeProduct);
-}
-export async function getProductById(id: string): Promise<Product | undefined> {
-  const row = await one<Product>('products', id);
-  return row ? normalizeProduct(row) : undefined;
-}
-function cleanProductRow<T extends Record<string, any>>(row: T): T {
-  const out: any = { ...row };
-  if (out.images == null) out.images = [];
-  if (out.variants == null) out.variants = [];
-  if (out.expiry_date == null || out.expiry_date === '') out.expiry_date = '2030-12-31';
-  if (out.alert_days == null) out.alert_days = 0;
-  if (out.generic_name == null) out.generic_name = '';
-  if (out.batch_number == null) out.batch_number = '';
-  if (out.manufacturer == null) out.manufacturer = '';
-  if (out.sku == null) out.sku = '';
-  if (out.product_code == null) out.product_code = '';
-  if (out.description === undefined) out.description = null;
-  return out;
+export async function getAllProducts(_branch?: BranchId | 'all'): Promise<Product[]> {
+  // By name: the database returns whatever sold last at the end, which moved
+  // the buttons under the cashier's finger after every sale.
+  return (await all<Product>('products')).map(normalizeProduct).sort((a, b) => a.name.localeCompare(b.name));
 }
 export async function addProduct(data: Omit<Product, 'id' | 'created_at' | 'updated_at'>): Promise<Product> {
-  const product: Product = cleanProductRow({ ...data, id: generateId(), created_at: now(), updated_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') }) as Product;
-  return normalizeProduct(await ins('products', product));
+  return normalizeProduct(await ins('products', {
+    ...data, id: generateId(), created_at: now(), updated_at: now(),
+    images: data.images ?? [], variants: data.variants ?? [], expiry_date: data.expiry_date || '2030-12-31',
+    branch: normalizeBranch((data as any).branch),
+  } as Product));
 }
+/** Sends only what is given. It used to fill the rest with blanks, which wiped the SKU on every restock. */
 export async function updateProduct(id: string, data: Partial<Product>): Promise<void> {
-  const patch: any = cleanProductRow({ ...data, updated_at: now() });
+  const patch: any = { ...data, updated_at: now() };
+  if ('images' in patch) patch.images ??= [];
+  if ('variants' in patch) patch.variants ??= [];
   await upd('products', id, patch);
 }
 export async function deleteProduct(id: string): Promise<void> { await del('products', id); }
 
-export async function getAllSuppliers(branch?: BranchId | 'all'): Promise<Supplier[]> { return all<Supplier>('suppliers', branch ?? 'munuki'); }
+/** Stock only ever changes here or through a sale, and every change is recorded with who and why. */
+export async function changeStock(input: {
+  product_id: string; variant_id?: string | null; quantity: number; kind: 'restock' | 'count';
+  unit_cost?: number; supplier?: string; paid_from_till?: boolean; reason?: string;
+}): Promise<void> {
+  const payload = { id: generateId(), ...input };
+  const product = await db.products.get(input.product_id).catch(() => undefined);
+  if (await postOrQueue('/api/stock', 'stock', { ...payload, label: `${input.kind === 'restock' ? 'Restock' : 'Stock count'}: ${input.quantity} × ${product?.name ?? 'item'}` })) {
+    if (product) {
+      const sized = Array.isArray(product.variants) && product.variants.length > 0;
+      const had = sized ? Number(product.variants.find((v: any) => v.id === input.variant_id)?.quantity) || 0 : Number(product.quantity_in_stock);
+      const change = input.kind === 'count' ? input.quantity - had : input.quantity;
+      await addLocalStock([{ product_id: input.product_id, variant_id: input.variant_id ?? null, quantity: change }]);
+      if (input.kind === 'restock' && input.unit_cost) {
+        await db.products.update(input.product_id, { cost_price: input.unit_cost });
+        const total = input.unit_cost * input.quantity;
+        await db.purchases.put({
+          id: payload.id, invoice_number: `IN-${payload.id.slice(0, 8).toUpperCase()}`, subtotal: total, tax: 0, total, currency: product.currency,
+          status: 'received', notes: input.supplier || null, paid_from_till: input.paid_from_till === true, created_at: now(), branch: 'munuki',
+        });
+      }
+    }
+  }
+  emitChange(['products', 'purchases']);
+}
+
+/** Adds to (or takes from) this device's copy of the stock. */
+async function addLocalStock(lines: { product_id: string; variant_id: string | null; quantity: number }[]): Promise<void> {
+  for (const l of lines) {
+    const p = await db.products.get(l.product_id);
+    if (!p) continue;
+    await db.products.update(l.product_id, {
+      quantity_in_stock: Math.max(0, Number(p.quantity_in_stock) + l.quantity),
+      variants: (Array.isArray(p.variants) ? p.variants : []).map((v: any) => v.id === l.variant_id
+        ? { ...v, quantity: Math.max(0, Number(v.quantity) + l.quantity) } : v),
+    });
+  }
+}
+
+/**
+ * Sends one change, or keeps it for later when the server cannot be reached.
+ * Returns true when it was kept, so the caller shows its effect here. Every
+ * change carries ids, so the server applies it once however often it arrives.
+ */
+async function postOrQueue(path: string, op: 'action' | 'stock', payload: Record<string, unknown>): Promise<boolean> {
+  if (state.pending && !knownOffline()) await flushOutbox();
+  if (!knownOffline() && !state.pending) {
+    const { error, status } = await callApi(path, payload);
+    noteAnswer(status);
+    if (!error) return false;
+    if (!canRetry(status)) throw new SaveError(error.message, status || 0, error.code);
+  }
+  await enqueue(op === 'stock' ? 'products' : 'sales', op, { ...payload, queued: true });
+  return true;
+}
+export async function getStockMovements(productId: string): Promise<any[]> {
+  const { data } = await supabase.from('stock_movements').select('*').eq('product_id', productId).order('created_at', { ascending: false }).limit(20);
+  return ((data || []) as any[]).map(coerceRow) as any[];
+}
+
+export async function getAllSuppliers(_branch?: BranchId | 'all'): Promise<Supplier[]> { return all<Supplier>('suppliers'); }
 export async function addSupplier(data: Omit<Supplier, 'id' | 'created_at'>): Promise<Supplier> {
   return ins('suppliers', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Supplier);
 }
 export async function updateSupplier(id: string, data: Partial<Supplier>): Promise<void> { await upd('suppliers', id, data as any); }
 export async function deleteSupplier(id: string): Promise<void> { await del('suppliers', id); }
 
-export async function getAllCustomers(branch?: BranchId | 'all'): Promise<Customer[]> { return all<Customer>('customers', branch ?? 'munuki'); }
+export async function getAllCustomers(_branch?: BranchId | 'all'): Promise<Customer[]> { return all<Customer>('customers'); }
 export async function addCustomer(data: Omit<Customer, 'id' | 'created_at'>): Promise<Customer> {
   return ins('customers', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Customer);
 }
 export async function updateCustomer(id: string, data: Partial<Customer>): Promise<void> { await upd('customers', id, data as any); }
 export async function deleteCustomer(id: string): Promise<void> { await del('customers', id); }
 
-export async function getAllSales(branch?: BranchId | 'all'): Promise<Sale[]> {
-  return (await all<Sale>('sales', branch ?? 'munuki', 'created_at', false)).sort((a,b)=> (b.created_at||'').localeCompare(a.created_at||''));
+export async function getAllSales(_branch?: BranchId | 'all'): Promise<Sale[]> {
+  return all<Sale>('sales', 'created_at');
 }
 export async function getSaleItemsBySale(saleId: string): Promise<SaleItem[]> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data, error } = await (supabase.from('sale_items') as any).select('*').eq('sale_id', saleId);
-    if (error) throw new Error(error.message);
-    const rows = ((data || []) as any[]).map(coerceRow) as SaleItem[];
-    await cacheRows('sale_items', rows as any[]);
-    return rows;
-  } catch {
-    try { const rows = await (db as any).saleItems.where('sale_id').equals(saleId).toArray(); return rows.map(coerceRow) as SaleItem[]; } catch { return []; }
-  }
+  const offline = knownOffline();
+  if (state.pending && !offline) await flushOutbox();
+  const { data, error, status } = offline ? UNREACHABLE : await supabase.from('sale_items').select('*').eq('sale_id', saleId) as Result;
+  if (!offline) noteAnswer(status);
+  const local = await readCache<SaleItem>('sale_items', (r) => r.sale_id === saleId);
+  if (error) return local;
+  const rows = ((data || []) as any[]).map(coerceRow) as SaleItem[];
+  const { keep, gone } = await unsentIds('sale_items').catch(() => ({ keep: new Set<string>(), gone: new Set<string>() }));
+  const have = new Set(rows.map((r) => r.id));
+  const merged = [...rows.filter((r) => !gone.has(r.id)), ...local.filter((r) => keep.has(r.id) && !have.has(r.id))];
+  await db.saleItems.bulkPut(merged).catch(() => undefined);
+  return merged;
 }
-export async function getAllSaleItems(branch?: BranchId | 'all'): Promise<SaleItem[]> { return all<SaleItem>('sale_items', branch ?? 'munuki'); }
-export async function addSaleItem(data: Omit<SaleItem, 'id'>): Promise<SaleItem> { return ins('sale_items', { ...data, id: generateId() } as SaleItem); }
-export async function deleteSaleItemsBySale(saleId: string): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase.from('sale_items') as any).delete().eq('sale_id', saleId);
-  if (error) throw new Error(error.message);
+export async function getAllSaleItems(_branch?: BranchId | 'all'): Promise<SaleItem[]> { return all<SaleItem>('sale_items'); }
+
+export async function getOpenTabs(_branch?: BranchId | 'all'): Promise<Sale[]> {
+  const offline = knownOffline();
+  if (state.pending && !offline) await flushOutbox();
+  const isTab = (s: any) => s.status === 'open' && s.table_name;
+  const { data, error, status } = offline ? UNREACHABLE : await supabase.from('sales').select('*').eq('status', 'open') as Result;
+  if (!offline) noteAnswer(status);
+  if (error) return readCache<Sale>('sales', isTab);
+  const { keep } = await unsentIds('sales').catch(() => ({ keep: new Set<string>() }));
+  const mine = await readCache<Sale>('sales', (r) => keep.has(r.id));
+  const rows = [...((data || []) as any[]).map(coerceRow<Sale>).filter((r) => !keep.has(r.id)), ...mine];
+  await db.transaction('rw', db.sales, async () => {
+    // Tabs closed on another till must not stay open on this one.
+    await db.sales.where('status').equals('open').delete();
+    await db.sales.bulkPut(rows);
+  }).catch(() => undefined);
+  return rows.filter(isTab);
 }
 
-export async function addSale(sale: Omit<Sale, 'id' | 'created_at'>, items: Omit<SaleItem, 'id' | 'sale_id'>[]): Promise<Sale> {
-  const saleId = generateId();
-  const branch = normalizeBranch((sale as any).branch ?? 'munuki');
-  const fullSale: Sale = { ...sale, id: saleId, created_at: now(), branch } as Sale;
-  const fullItems: SaleItem[] = items.map((item) => ({ ...item, id: generateId(), sale_id: saleId, branch } as SaleItem));
-  await ins('sales', fullSale);
-  if (fullItems.length > 0) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase.from('sale_items') as any).upsert(fullItems, { onConflict: 'id' });
-    if (error) throw new Error(error.message);
+export interface SaleLine {
+  id: string; product_id: string; variant_id: string | null; product_name: string;
+  variant_label: string | null; quantity: number; unit_price: number;
+}
+export interface Settlement {
+  id: string; payment_method: Sale['payment_method']; currency: 'SSP' | 'USD'; exchange_rate: number;
+  amount_paid: number | null; customer_name: string | null; paid_at: string;
+}
+export interface SavedSale { sale: Sale; items: SaleItem[]; queued: boolean }
+
+/** What the server will store, worked out here so the till can show and print it offline. */
+async function applyLocally(sale: Sale, lines: SaleLine[], settle?: Settlement): Promise<{ sale: Sale; items: SaleItem[] }> {
+  const before = await readCache<SaleItem>('sale_items', (r) => r.sale_id === sale.id);
+  // A tab opened on another till may have lines this device never saw. The
+  // tab's own total is the truth then, not the sum of what is here.
+  const unseen = Number(sale.total || 0) - before.reduce((t, i) => t + i.total, 0);
+  let items = [
+    ...before,
+    ...lines.map((l) => ({ ...l, sale_id: sale.id, discount: 0, total: l.unit_price * l.quantity, created_at: now() }) as SaleItem),
+  ];
+  if (settle && settle.currency !== sale.currency) {
+    items = items.map((i) => {
+      const unit_price = convertCurrency(i.unit_price, sale.currency, settle.currency, settle.exchange_rate);
+      return { ...i, unit_price, total: unit_price * i.quantity };
+    });
   }
-  // decrement stock only for completed sales (open tabs reserve when closed? keep simple: decrement now)
-  if ((sale as any).status !== 'open') {
-    for (const item of fullItems) {
-      const product = await getProductById(item.product_id);
-      if (!product) continue;
-      const nextStock = Math.max(0, Number(product.quantity_in_stock || 0) - Number(item.quantity || 0));
-      const patch: any = { quantity_in_stock: nextStock, updated_at: now() };
-      if (item.variant_id && Array.isArray(product.variants)) {
-        patch.variants = product.variants.map((v: any) => v.id === item.variant_id ? { ...v, quantity: Math.max(0, Number(v.quantity || 0) - Number(item.quantity || 0)) } : v);
-      }
-      await upd('products', product.id, patch);
+  const total = items.reduce((t, i) => t + i.total, 0)
+    + (Math.abs(unseen) < 1 ? 0 : settle ? convertCurrency(unseen, sale.currency, settle.currency, settle.exchange_rate) : unseen);
+  const next: Sale = {
+    ...sale, subtotal: total, total,
+    ...(settle ? {
+      status: 'completed' as const, payment_method: settle.payment_method, currency: settle.currency, customer_name: settle.customer_name,
+      amount_paid: settle.amount_paid, change_due: settle.amount_paid === null ? null : Math.max(0, settle.amount_paid - total), created_at: settle.paid_at,
+    } : {}),
+  };
+  await db.transaction('rw', db.sales, db.saleItems, db.products, async () => {
+    await db.sales.put(next);
+    await db.saleItems.bulkPut(items);
+    await addLocalStock(lines.map((l) => ({ ...l, quantity: -l.quantity })));
+  });
+  return { sale: next, items };
+}
+
+/**
+ * Saves a sale, its lines, its payment and the stock it uses as one request.
+ *
+ * These used to be separate writes: with no connection the sale was kept for
+ * later, its lines were dropped, and the cashier saw an error and rang it up
+ * again. That is where the receipts with a total and no items came from. The
+ * ids are made here, so sending the same sale twice stores it once.
+ */
+export async function saveSale(sale: Sale, lines: SaleLine[], settle?: Settlement): Promise<SavedSale> {
+  const payload = { op: 'save', sale, items: lines, settle: settle ?? null };
+  // Anything already waiting has to arrive first: a tab before its payment.
+  if (state.pending && !knownOffline()) await flushOutbox();
+  const waiting = state.pending > 0 || knownOffline();
+  const { data, error, status } = waiting ? { data: null, error: { message: '' } as { message: string; code?: string }, status: 0 } : await callApi('/api/sales', payload);
+  if (!waiting) noteAnswer(status);
+  if (!error) {
+    const saved = { sale: coerceRow<Sale>(data.sale), items: (data.items as any[]).map(coerceRow) as SaleItem[] };
+    await Promise.all([db.sales.put(saved.sale), db.saleItems.bulkPut(saved.items)]).catch(() => undefined);
+    emitChange(['sales', 'sale_items', 'products']);
+    return { ...saved, queued: false };
+  }
+  if (!canRetry(status)) throw new SaveError(error.message, status || 0, error.code);
+  await enqueue('sale', 'sale', { ...payload, queued: true });
+  const saved = await applyLocally(sale, lines, settle);
+  emitChange(['sales', 'sale_items', 'products']);
+  return { ...saved, queued: true };
+}
+
+type SaleAction = Record<string, unknown> & { op: 'void_item' | 'void_sale' | 'edit' | 'move_table' | 'credit_payment' };
+
+/** Changes to a sale already saved. Kept and shown on this device when offline. */
+export async function saleAction(body: SaleAction): Promise<void> {
+  const cached = body.op === 'void_item' ? await db.saleItems.get(String(body.item_id)).catch(() => undefined) : undefined;
+  const saleId = String(body.sale_id ?? cached?.sale_id ?? '');
+  const sale = saleId ? await db.sales.get(saleId).catch(() => undefined) : undefined;
+  const lines = sale ? await readCache<SaleItem>('sale_items', (r) => r.sale_id === saleId) : [];
+  const returned = body.op === 'void_item' ? lines.filter((l) => l.id === body.item_id) : body.op === 'void_sale' ? lines : [];
+  if (body.op === 'move_table' && await db.sales.filter((s) => s.status === 'open' && s.table_name === body.table_name && s.id !== saleId).count()) {
+    throw new SaveError('That table already has an open tab.', 422);
+  }
+  const what = { void_item: 'Remove from tab', void_sale: 'Void', edit: 'Edit', move_table: 'Move table', credit_payment: 'Credit repaid' }[body.op];
+  const kept = await postOrQueue('/api/sales', 'action', {
+    ...body, sale_id: saleId, products: returned.map((l) => l.product_id), label: `${what}: ${sale?.invoice_number ?? 'sale'}`,
+  });
+  if (kept && sale) {
+    const back = returned.map((l) => ({ product_id: l.product_id, variant_id: l.variant_id, quantity: l.quantity }));
+    if (body.op === 'void_sale' && sale.status !== 'cancelled') {
+      await db.sales.update(saleId, { status: 'cancelled' });
+      await addLocalStock(back);
+    } else if (body.op === 'void_item' && returned.length) {
+      const total = Math.max(0, Number(sale.total) - returned[0].total);
+      await db.saleItems.delete(returned[0].id);
+      await db.sales.update(saleId, { subtotal: total, total, status: lines.length === 1 ? 'cancelled' : sale.status });
+      await addLocalStock(back);
+    } else if (body.op === 'move_table') {
+      await db.sales.update(saleId, { table_name: body.table_name });
+    } else if (body.op === 'edit') {
+      await db.sales.update(saleId, { payment_method: body.payment_method, customer_name: body.customer_name, notes: body.notes });
+    } else if (body.op === 'credit_payment') {
+      await db.creditPayments.put({
+        id: body.id, sale_id: saleId, amount: Number(body.amount), currency: sale.currency, payment_method: body.payment_method, staff_name: null, created_at: now(),
+      });
     }
   }
-  return fullSale;
+  emitChange(['sales', 'sale_items', 'products', 'credit_payments']);
 }
+export async function getCreditPayments(): Promise<CreditPayment[]> { return all<CreditPayment>('credit_payments', 'created_at'); }
 
-export async function getOpenTabs(branch?: BranchId | 'all'): Promise<Sale[]> {
-  const rows = await all<Sale>('sales', branch ?? 'munuki', 'created_at', false);
-  return rows.filter((s: any) => s.status === 'open' && s.table_name);
-}
+export async function getAllPurchases(_branch?: BranchId | 'all'): Promise<Purchase[]> { return all<Purchase>('purchases', 'created_at'); }
 
-export async function addItemsToSale(saleId: string, items: Omit<SaleItem, 'id' | 'sale_id'>[], branch?: BranchId): Promise<SaleItem[]> {
-  const b = normalizeBranch(branch || 'munuki');
-  const fullItems: SaleItem[] = items.map((item) => ({ ...item, id: generateId(), sale_id: saleId, branch: b } as SaleItem));
-  if (fullItems.length > 0) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase.from('sale_items') as any).upsert(fullItems, { onConflict: 'id' });
-    if (error) throw new Error(error.message);
-  }
-  return fullItems;
-}
-
-export async function closeSale(saleId: string, patch: Partial<Sale>): Promise<void> {
-  await upd('sales', saleId, { ...patch, status: 'completed' } as any);
-}
-export async function updateSale(id: string, data: Partial<Sale>): Promise<void> { await upd('sales', id, data as any); }
-export async function deleteSale(id: string): Promise<void> {
-  const items = await getSaleItemsBySale(id);
-  for (const item of items) {
-    const product = await getProductById(item.product_id);
-    if (!product) continue;
-    const patch: any = { quantity_in_stock: Number(product.quantity_in_stock || 0) + Number(item.quantity || 0), updated_at: now() };
-    if (item.variant_id && Array.isArray(product.variants)) {
-      patch.variants = product.variants.map((v: any) => v.id === item.variant_id ? { ...v, quantity: Number(v.quantity || 0) + Number(item.quantity || 0) } : v);
-    }
-    await upd('products', product.id, patch);
-  }
-  await deleteSaleItemsBySale(id);
-  await del('sales', id);
-}
-
-export async function decrementStockForSaleItems(items: { product_id: string; variant_id?: string | null; quantity: number }[]) {
-  for (const item of items) {
-    const product = await getProductById(item.product_id);
-    if (!product) continue;
-    const patch: any = { quantity_in_stock: Math.max(0, Number(product.quantity_in_stock || 0) - Number(item.quantity || 0)), updated_at: now() };
-    if (item.variant_id && Array.isArray(product.variants)) {
-      patch.variants = product.variants.map((v: any) => v.id === item.variant_id ? { ...v, quantity: Math.max(0, Number(v.quantity || 0) - Number(item.quantity || 0)) } : v);
-    }
-    await upd('products', product.id, patch);
-  }
-}
-
-export async function getAllPurchases(branch?: BranchId | 'all'): Promise<Purchase[]> {
-  return (await all<Purchase>('purchases', branch ?? 'munuki', 'created_at', false)).sort((a,b)=> (b.created_at||'').localeCompare(a.created_at||''));
-}
-export async function addPurchase(purchase: Omit<Purchase, 'id' | 'created_at'>, items: Omit<PurchaseItem, 'id' | 'purchase_id'>[]): Promise<Purchase> {
-  const id = generateId();
-  const branch = normalizeBranch((purchase as any).branch ?? 'munuki');
-  const full: Purchase = { ...purchase, id, created_at: now(), branch } as Purchase;
-  await ins('purchases', full);
-  const fullItems = items.map((item) => ({ ...item, id: generateId(), purchase_id: id, branch } as PurchaseItem));
-  if (fullItems.length) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase.from('purchase_items') as any).upsert(fullItems, { onConflict: 'id' });
-    if (error) throw new Error(error.message);
-  }
-  return full;
-}
-export async function updatePurchase(id: string, data: Partial<Purchase>): Promise<void> { await upd('purchases', id, data as any); }
-export async function deletePurchase(id: string): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (supabase.from('purchase_items') as any).delete().eq('purchase_id', id);
-  await del('purchases', id);
-}
-export async function getPurchaseItemsByPurchase(purchaseId: string): Promise<PurchaseItem[]> {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data, error } = await (supabase.from('purchase_items') as any).select('*').eq('purchase_id', purchaseId);
-    if (error) throw new Error(error.message);
-    const rows = ((data || []) as any[]).map(coerceRow) as PurchaseItem[];
-    await cacheRows('purchase_items', rows as any[]);
-    return rows;
-  } catch {
-    try { const rows = await (db as any).purchaseItems.where('purchase_id').equals(purchaseId).toArray(); return rows.map(coerceRow) as PurchaseItem[]; } catch { return []; }
-  }
-}
-export async function addPurchaseItem(data: Omit<PurchaseItem, 'id'>): Promise<PurchaseItem> { return ins('purchase_items', { ...data, id: generateId() } as PurchaseItem); }
-export async function deletePurchaseItemsByPurchase(purchaseId: string): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (supabase.from('purchase_items') as any).delete().eq('purchase_id', purchaseId);
-}
-
-export async function getAllExpenses(branch?: BranchId | 'all'): Promise<Expense[]> {
-  return (await all<Expense>('expenses', branch ?? 'munuki', 'date', false)).sort((a,b)=> (b.date||'').localeCompare(a.date||''));
+export async function getAllExpenses(_branch?: BranchId | 'all'): Promise<Expense[]> {
+  return all<Expense>('expenses', 'date');
 }
 export async function addExpense(data: Omit<Expense, 'id' | 'created_at'>): Promise<Expense> {
   return ins('expenses', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Expense);
@@ -377,78 +555,41 @@ export async function addExpense(data: Omit<Expense, 'id' | 'created_at'>): Prom
 export async function updateExpense(id: string, data: Partial<Expense>): Promise<void> { await upd('expenses', id, data as any); }
 export async function deleteExpense(id: string): Promise<void> { await del('expenses', id); }
 
-export async function getAllStaff(branch?: BranchId | 'all'): Promise<Staff[]> { return all<Staff>('staff', branch ?? 'munuki'); }
+export async function getAllStaff(_branch?: BranchId | 'all'): Promise<Staff[]> { return all<Staff>('staff'); }
 export async function addStaff(data: Omit<Staff, 'id' | 'created_at'>): Promise<Staff> {
   return ins('staff', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Staff);
 }
 export async function updateStaff(id: string, data: Partial<Staff>): Promise<void> { await upd('staff', id, data as any); }
 export async function deleteStaff(id: string): Promise<void> { await del('staff', id); }
 
-export async function getAllPayroll(branch?: BranchId | 'all'): Promise<Payroll[]> { return all<Payroll>('payroll', branch ?? 'munuki'); }
+export async function getAllPayroll(_branch?: BranchId | 'all'): Promise<Payroll[]> { return all<Payroll>('payroll'); }
 export async function addPayroll(data: Omit<Payroll, 'id' | 'created_at'>): Promise<Payroll> { return ins('payroll', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Payroll); }
 export async function updatePayroll(id: string, data: Partial<Payroll>): Promise<void> { await upd('payroll', id, data as any); }
 
-export async function getAllBudgets(branch?: BranchId | 'all'): Promise<Budget[]> { return all<Budget>('budgets', branch ?? 'munuki'); }
+export async function getAllBudgets(_branch?: BranchId | 'all'): Promise<Budget[]> { return all<Budget>('budgets'); }
 export async function addBudget(data: Omit<Budget, 'id' | 'created_at'>): Promise<Budget> { return ins('budgets', { ...data, id: generateId(), created_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Budget); }
 export async function updateBudget(id: string, data: Partial<Budget>): Promise<void> { await upd('budgets', id, data as any); }
 export async function deleteBudget(id: string): Promise<void> { await del('budgets', id); }
 
-export async function getAllAuditLogs(branch?: BranchId | 'all'): Promise<AuditLog[]> {
-  return (await all<AuditLog>('audit_logs', branch ?? 'munuki', 'created_at', false)).slice(0, 1000);
+export async function getAllAuditLogs(_branch?: BranchId | 'all'): Promise<AuditLog[]> {
+  const { data } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(1000);
+  return (data || []) as AuditLog[];
 }
 
-export async function getAllDailyCloses(branch?: BranchId | 'all'): Promise<DailyClose[]> {
-  return (await all<DailyClose>('daily_closes', branch ?? 'munuki', 'business_date', false)).sort((a,b)=> String(b.business_date).localeCompare(String(a.business_date)));
+export async function getAllDailyCloses(_branch?: BranchId | 'all'): Promise<DailyClose[]> {
+  return all<DailyClose>('daily_closes', 'business_date');
 }
-export async function getDailyCloses(branch?: BranchId | 'all'): Promise<DailyClose[]> { return getAllDailyCloses(branch); }
-export async function getDailyCloseByDate(businessDate: string, branch?: BranchId): Promise<DailyClose | null> {
-  const b = normalizeBranch(branch || 'munuki');
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data } = await (supabase.from('daily_closes') as any).select('*').eq('branch', b).eq('business_date', businessDate).maybeSingle();
-    if (data) { const row = coerceRow<DailyClose>(data); await cacheRow('daily_closes', row); return row; }
-    return null;
-  } catch {
-    try { const rows = await (db as any).dailyCloses.where('business_date').equals(businessDate).toArray(); const row = rows.find((r:any)=>r.branch===b); return row ? coerceRow<DailyClose>(row) : null; } catch { return null; }
-  }
+export async function getDailyCloses(): Promise<DailyClose[]> { return getAllDailyCloses(); }
+export async function getDailyCloseByDate(businessDate: string): Promise<DailyClose | null> {
+  return (await getAllDailyCloses()).find((c) => c.business_date === businessDate) ?? null;
 }
 export async function addDailyClose(data: any): Promise<DailyClose> {
-  const branch = normalizeBranch((data as any).branch || 'munuki');
-  const businessDate = String((data as any).business_date);
-  const existing = await getDailyCloseByDate(businessDate, branch);
-  const row: DailyClose = { ...data, id: existing?.id || dailyCloseId(branch, businessDate), created_at: existing?.created_at || now(), branch } as DailyClose;
-  if (existing) {
-    await upd('daily_closes', existing.id, row as any);
-    return coerceRow<DailyClose>({ ...existing, ...row });
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: saved, error } = await (supabase.from('daily_closes') as any).upsert(row, { onConflict: 'id' }).select('*').maybeSingle();
-  if (error) throw new Error(error.message);
-  return coerceRow<DailyClose>((saved as any) || row);
+  const branch = normalizeBranch(data.branch);
+  return ins<DailyClose>('daily_closes', { ...data, id: dailyCloseId(branch, String(data.business_date)), created_at: now(), branch });
 }
 export async function updateDailyClose(id: string, data: Partial<DailyClose>): Promise<void> { await upd('daily_closes', id, data as any); }
 export async function deleteDailyClose(id: string): Promise<void> { await del('daily_closes', id); }
 
-export async function getTodaySalesTotal(branch?: BranchId | 'all'): Promise<{ ssp: number; usd: number }> {
-  const sales = await getAllSales(branch);
-  const today = new Date().toISOString().slice(0,10);
-  let ssp = 0, usd = 0;
-  for (const s of sales) {
-    if ((s.created_at || '').slice(0,10) !== today) continue;
-    if (s.currency === 'USD') usd += Number(s.total || 0); else ssp += Number(s.total || 0);
-  }
-  return { ssp, usd };
-}
-export async function getTodayExpensesTotal(branch?: BranchId | 'all'): Promise<{ ssp: number; usd: number }> {
-  const rows = await getAllExpenses(branch);
-  const today = new Date().toISOString().slice(0,10);
-  let ssp = 0, usd = 0;
-  for (const e of rows) {
-    if ((e.date || '').slice(0,10) !== today) continue;
-    if (e.currency === 'USD') usd += Number(e.amount || 0); else ssp += Number(e.amount || 0);
-  }
-  return { ssp, usd };
-}
 export async function getTotalStockValue(branch?: BranchId | 'all'): Promise<{ ssp: number; usd: number }> {
   const products = await getAllProducts(branch);
   let ssp = 0, usd = 0;
@@ -458,21 +599,15 @@ export async function getTotalStockValue(branch?: BranchId | 'all'): Promise<{ s
   }
   return { ssp, usd };
 }
-export async function getLowStockProducts(branch?: BranchId | 'all'): Promise<Product[]> {
-  const products = await getAllProducts(branch);
-  return products.filter(p => (p.is_active ?? true) && Number(p.quantity_in_stock || 0) <= Number(p.reorder_level || 0));
-}
-export async function getExpiringProducts(_days = 30, branch?: BranchId | 'all'): Promise<Product[]> {
-  return getLowStockProducts(branch);
-}
 export async function getTopSellingProducts(branch?: BranchId | 'all', limit = 5): Promise<{ name: string; sold: number; revenue: number }[]> {
-  const items = await getAllSaleItems(branch);
-  const products = await getAllProducts(branch);
+  const [lines, products, sales] = await Promise.all([getAllSaleItems(branch), getAllProducts(branch), getAllSales(branch)]);
+  const sold = new Set(sales.filter((s) => s.status === 'completed').map((s) => s.id));
+  const items = lines.filter((i) => sold.has(i.sale_id));
   const nameById = new Map(products.map(p => [p.id, p.name]));
   const map = new Map<string, { name: string; quantity: number; revenue: number }>();
   for (const it of items) {
     const key = it.product_id;
-    const cur = map.get(key) || { name: nameById.get(key) || 'Item', quantity: 0, revenue: 0 };
+    const cur = map.get(key) || { name: nameById.get(key) || it.product_name || 'Item', quantity: 0, revenue: 0 };
     cur.quantity += Number(it.quantity || 0);
     cur.revenue += Number(it.total || 0);
     map.set(key, cur);

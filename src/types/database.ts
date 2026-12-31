@@ -77,7 +77,10 @@ export interface Sale {
   total: number;
   currency: 'SSP' | 'USD';
   payment_method: 'cash' | 'card' | 'transfer' | 'credit';
-  status: 'completed' | 'returned' | 'cancelled';
+  status: 'open' | 'completed' | 'returned' | 'cancelled';
+  table_name?: string | null;
+  staff_name?: string | null;
+  customer_name?: string | null;
   notes: string | null;
   // Cash tendering. `amount_paid` is what the customer handed over and
   // `change_due` is what was handed back; both are null for non-cash sales.
@@ -92,13 +95,28 @@ export interface SaleItem {
   sale_id: string;
   product_id: string;
   variant_id: string | null;
+  /** The name at the time of sale. Missing only on lines saved before Jan 2027. */
+  product_name?: string | null;
+  variant_label?: string | null;
   quantity: number;
   unit_price: number;
   discount: number;
   total: number;
 }
 
+export interface CreditPayment {
+  id: string;
+  sale_id: string;
+  amount: number;
+  currency: 'SSP' | 'USD';
+  payment_method: 'cash' | 'card' | 'transfer';
+  staff_name: string | null;
+  created_at: string;
+}
+
 export interface Purchase {
+  /** Taken out of the drawer, so the daily close expects that much less cash. */
+  paid_from_till?: boolean;
   id: string;
   branch?: BranchId;
   invoice_number: string;
@@ -215,6 +233,8 @@ export interface DailyClose {
   card_usd: number;
   credit_ssp: number;
   credit_usd: number;
+  credit_repaid_ssp?: number;
+  credit_repaid_usd?: number;
   expenses_total_ssp: number;
   expenses_total_usd: number;
   purchases_total_ssp: number;
@@ -231,7 +251,7 @@ export interface DailyClose {
   variance_usd: number;
   notes: string | null;
   created_at: string;
-  updated_at: string | null;
+  updated_at?: string | null;
 }
 
 export interface AppSettingsRow {
@@ -265,7 +285,10 @@ export interface Database {
       user_role: UserRole;
       payment_method: PaymentMethod;
       order_status: 'ordered' | 'received' | 'cancelled';
-      sale_status: 'completed' | 'returned' | 'cancelled';
+      sale_status: 'open' | 'completed' | 'returned' | 'cancelled';
+  table_name?: string | null;
+  staff_name?: string | null;
+  customer_name?: string | null;
       payroll_status: 'pending' | 'paid';
     };
   };

@@ -1,11 +1,16 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import Dexie, { type Table } from 'dexie';
 
 export interface OutboxItem {
   id: string;
+  /** Table name, or `sale` for a whole sale with its lines and payment. `action` and `stock`
+   *  are changes to a saved sale and to stock. */
   table: string;
-  op: 'upsert' | 'delete';
+  op: 'upsert' | 'update' | 'delete' | 'sale' | 'action' | 'stock';
   payload: any;
   created_at: string;
+  /** Set when the server refused it: resending cannot help, a person must look. */
+  error?: string;
 }
 
 class AppDB extends Dexie {
@@ -20,6 +25,7 @@ class AppDB extends Dexie {
   staff!: Table<any, string>;
   payroll!: Table<any, string>;
   dailyCloses!: Table<any, string>;
+  creditPayments!: Table<any, string>;
   settingsCache!: Table<{ key: string; value: any }, string>;
   outbox!: Table<OutboxItem, string>;
 
@@ -40,6 +46,7 @@ class AppDB extends Dexie {
       settingsCache: 'key',
       outbox: 'id, table, created_at',
     });
+    this.version(2).stores({ creditPayments: 'id, sale_id' });
   }
 }
 

@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   creator: "Cyberville.tech",
   manifest: "/manifest.json",
   icons: {
-    icon: ["/icons/icon-192.png", "/icons/icon.svg"],
+    icon: "/icons/icon-192.png",
     apple: "/icons/apple-touch-icon.png",
   },
   appleWebApp: {
@@ -40,7 +40,6 @@ export default function RootLayout({
     <html lang="en">
       <head>
         <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-        <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
       </head>
       <body className="antialiased min-h-screen bg-background text-foreground">

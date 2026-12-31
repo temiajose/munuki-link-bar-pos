@@ -14,14 +14,13 @@ import { SyncNowButton } from '@/components/sync-now-button';
 import { Package, Plus, Search, X, Edit2, Trash2, Eye, Upload, Download, ScanLine, PackagePlus, AlertTriangle, ImagePlus } from 'lucide-react';
 import { BarcodeScanner } from '@/components/ui/barcode-scanner';
 import * as XLSX from 'xlsx';
-import { formatCurrency, formatCurrencyPair, type Currency } from '@/lib/utils';
+import { formatCurrency, formatCurrencyPair, formatDateTime, type Currency } from '@/lib/utils';
 import { useAuthStore } from '@/lib/auth';
 import { normalizeBranch } from '@/lib/branches';
 import { useSettingsStore } from '@/lib/settings-store';
 import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
-import { getAllProducts, addProduct, updateProduct, deleteProduct } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
+import { getAllProducts, addProduct, updateProduct, deleteProduct, changeStock, getStockMovements } from '@/lib/offline-db';
 import { variantLabel } from '@/lib/variants';
 function ProductImage({ src, alt, className }: { src?: string | null; alt: string; width?: number; className?: string }) {
   if (!src) return null;
@@ -85,6 +84,10 @@ export default function InventoryPage() {
   const [showRestockModal, setShowRestockModal] = useState(false);
   const [restockProduct, setRestockProduct] = useState<Product | null>(null);
   const [restockQty, setRestockQty] = useState(10);
+  const [restockCost, setRestockCost] = useState('');
+  const [restockSupplier, setRestockSupplier] = useState('');
+  const [restockFromTill, setRestockFromTill] = useState(false);
+  const [movements, setMovements] = useState<{ id: string; change: number; reason: string; reference: string | null; staff_name: string | null; created_at: string }[]>([]);
   const [restockVariantId, setRestockVariantId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [addImages, setAddImages] = useState<string[]>([]);
@@ -281,7 +284,6 @@ export default function InventoryPage() {
   };
 
   const loadProducts = useCallback(async () => {
-    await seedLocalData();
     const data = await getAllProducts(branch);
     setProducts(data);
     setLoading(false);
@@ -350,8 +352,20 @@ export default function InventoryPage() {
       ? Number(effectiveVariants[0].unit_price) || 0
       : editProduct.unit_price;
     const name = text(editProduct.name);
+    const before = products.find((p) => p.id === editProduct.id);
+    try {
+    // The count is only sent when it was changed here, and as a recorded stock
+    // count. Saving a price used to put back the quantity from when the form
+    // was opened, undoing every sale made in the meantime.
+    if (!effectiveVariants && before && toNumber(totalQty) !== toNumber(before.quantity_in_stock)) {
+      await changeStock({ product_id: before.id, quantity: Math.round(toNumber(totalQty)), kind: 'count', reason: 'edited in inventory' });
+    }
     await updateProduct(editProduct.id, {
-      ...editProduct,
+      category: editProduct.category,
+      product_code: editProduct.product_code,
+      barcode: editProduct.barcode,
+      description: editProduct.description,
+      is_active: editProduct.is_active,
       name: name || editProduct.name || 'Untitled product',
       generic_name: editProduct.generic_name ?? '',
       manufacturer: editProduct.manufacturer ?? '',
@@ -359,7 +373,7 @@ export default function InventoryPage() {
       sku: uniqueSku(editProduct.sku ?? '', editProduct.id),
       unit_price: toNumber(unitPrice),
       cost_price: toNumber(editProduct.cost_price),
-      quantity_in_stock: toNumber(totalQty),
+      ...(effectiveVariants ? { quantity_in_stock: toNumber(totalQty) } : {}),
       reorder_level: toNumber(editProduct.reorder_level),
       // The product card shows one price, so it has to speak the same
       // currency as the variant it is mirroring.
@@ -368,7 +382,10 @@ export default function InventoryPage() {
       images: images.length > 0 ? images : null,
       variants: effectiveVariants,
     });
-    await refreshCount();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The item could not be saved.');
+      return;
+    }
     setShowEditModal(false);
     setNotice(null);
     resetFeedImages();
@@ -425,8 +442,7 @@ export default function InventoryPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this product?')) return;
-    await deleteProduct(id);
-    await refreshCount();
+    try { await deleteProduct(id); } catch (err) { alert(err instanceof Error ? err.message : 'The item could not be deleted.'); }
     await loadProducts();
   };
 
@@ -434,6 +450,9 @@ export default function InventoryPage() {
     setRestockProduct(product);
     setRestockQty(product.reorder_level > 0 ? product.reorder_level : 10);
     setRestockVariantId(product.variants && product.variants.length > 0 ? product.variants[0].id : null);
+    setRestockCost(product.cost_price > 0 ? String(product.cost_price) : '');
+    setRestockSupplier('');
+    setRestockFromTill(false);
     setShowRestockModal(true);
   };
 
@@ -445,22 +464,20 @@ export default function InventoryPage() {
       setNotice({ kind: 'warn', text: 'Enter how many units to add.' });
       return;
     }
-    const variants = restockProduct.variants ?? [];
-    if (variants.length > 0) {
-      const target = restockVariantId && variants.some(v => v.id === restockVariantId)
-        ? restockVariantId
-        : variants[0].id;
-      const newVariants = variants.map(v =>
-        v.id === target ? { ...v, quantity: (Number(v.quantity) || 0) + qty } : v
-      );
-      const newTotal = newVariants.reduce((s, v) => s + (Number(v.quantity) || 0), 0);
-      await updateProduct(restockProduct.id, { variants: newVariants, quantity_in_stock: newTotal });
-    } else {
-      await updateProduct(restockProduct.id, {
-        quantity_in_stock: toNumber(restockProduct.quantity_in_stock) + qty,
+    try {
+      await changeStock({
+        product_id: restockProduct.id,
+        variant_id: restockProduct.variants?.length ? restockVariantId : null,
+        quantity: Math.round(qty),
+        kind: 'restock',
+        unit_cost: toNumber(restockCost),
+        supplier: restockSupplier,
+        paid_from_till: restockFromTill,
       });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The stock could not be added.');
+      return;
     }
-    await refreshCount();
     setShowRestockModal(false);
     setRestockProduct(null);
     await loadProducts();
@@ -518,7 +535,7 @@ export default function InventoryPage() {
           const productData: Omit<Product, 'id' | 'created_at' | 'updated_at'> = {
             name: rowName || 'Untitled product',
             generic_name: text(String(row.generic_name ?? '')) || rowName,
-            category: validCategories.includes(cat) ? cat : validCategories[0] || 'clothes',
+            category: validCategories.includes(cat) ? cat : validCategories[0] || 'beer',
             sku: rowSku,
             product_code: text(String(row.product_code ?? row.code ?? '')),
             barcode: row.barcode ? String(row.barcode) : null,
@@ -699,7 +716,7 @@ export default function InventoryPage() {
             <Button
               variant={showLowOnly ? 'danger' : 'outline'}
               onClick={() => setShowLowOnly((v) => !v)}
-              className="sm:w-auto"
+              className="shrink-0 whitespace-nowrap sm:w-auto"
             >
               <AlertTriangle className={`w-4 h-4 mr-2 ${showLowOnly ? '' : 'text-red-600'}`} />
               {showLowOnly ? 'Showing low stock only' : 'Low stock only'}
@@ -739,7 +756,7 @@ export default function InventoryPage() {
                     <span className="text-xs text-muted-foreground font-mono truncate">{product.sku || '—'}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <button onClick={() => { setSelectedProduct(product); setShowDetailModal(true); }} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-border text-xs font-semibold hover:bg-muted min-h-[44px]">
+                    <button onClick={() => { setSelectedProduct(product); setMovements([]); void getStockMovements(product.id).then(setMovements); setShowDetailModal(true); }} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-border text-xs font-semibold hover:bg-muted min-h-[44px]">
                       <Eye className="w-4 h-4" /> Details
                     </button>
                     <button onClick={() => openRestock(product)} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 min-h-[44px]">
@@ -767,7 +784,6 @@ export default function InventoryPage() {
               <thead>
                 <tr className="border-b border-border bg-muted/50">
                   <th className="text-left p-3 font-medium">Product</th>
-                  <th className="text-left p-3 font-medium hidden lg:table-cell">Style / Type</th>
                   <th className="text-left p-3 font-medium hidden lg:table-cell">Product Code</th>
                   <th className="text-left p-3 font-medium">SKU</th>
                   <th className="text-left p-3 font-medium hidden sm:table-cell">Category</th>
@@ -808,7 +824,7 @@ export default function InventoryPage() {
                       </td>
                       <td className="p-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
-                          <button onClick={() => { setSelectedProduct(product); setShowDetailModal(true); }} title="Details" className="p-2 rounded hover:bg-muted"><Eye className="w-4 h-4" /></button>
+                          <button onClick={() => { setSelectedProduct(product); setMovements([]); void getStockMovements(product.id).then(setMovements); setShowDetailModal(true); }} title="Details" className="p-2 rounded hover:bg-muted"><Eye className="w-4 h-4" /></button>
                           <button onClick={() => openRestock(product)} className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100" title="Restock"><PackagePlus className="w-4 h-4" /><span className="hidden sm:inline">Restock</span></button>
                           <button onClick={() => openEdit(product)} title="Edit" className="p-2 rounded hover:bg-muted"><Edit2 className="w-4 h-4" /></button>
                           {canManage && <button onClick={() => handleDelete(product.id)} title="Delete" className="p-2 rounded hover:bg-red-50 text-danger"><Trash2 className="w-4 h-4" /></button>}
@@ -943,6 +959,14 @@ export default function InventoryPage() {
                 </div>
               )}
               <Input label="Quantity to add" id="restock_qty" type="number" min={1} inputMode="numeric" value={restockQty} onChange={e => setRestockQty(toNumber(e.target.value))} autoFocus />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input label={`Cost of each (${restockProduct.currency})`} id="restock_cost" type="number" min={0} step="any" inputMode="decimal" value={restockCost} onChange={e => setRestockCost(e.target.value)} />
+                <Input label="Bought from (optional)" id="restock_supplier" value={restockSupplier} onChange={e => setRestockSupplier(e.target.value)} />
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" className="h-4 w-4 accent-primary" checked={restockFromTill} onChange={e => setRestockFromTill(e.target.checked)} />
+                Paid with cash from the till, so the daily close expects that much less
+              </label>
               <div className="rounded-lg bg-muted p-3 text-sm">
                 {restockProduct.variants && restockProduct.variants.length > 0 && restockVariantId ? (
                   (() => {
@@ -1005,6 +1029,25 @@ export default function InventoryPage() {
                         </Badge>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+              {movements.length > 0 && (
+                <div>
+                  <p className="text-sm font-medium mb-2">Recent stock changes</p>
+                  <div className="max-h-56 overflow-y-auto rounded-lg border border-border">
+                    <table className="w-full text-xs">
+                      <tbody>
+                        {movements.map((m) => (
+                          <tr key={m.id} className="border-b border-border last:border-0">
+                            <td className={`p-2 text-right font-bold tabular-nums ${m.change < 0 ? 'text-danger' : 'text-success'}`}>{m.change > 0 ? '+' : ''}{m.change}</td>
+                            <td className="p-2">{m.reason}{m.reference ? ` (${m.reference})` : ''}</td>
+                            <td className="p-2">{m.staff_name}</td>
+                            <td className="p-2 text-right text-muted-foreground">{formatDateTime(m.created_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               )}

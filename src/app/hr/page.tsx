@@ -13,13 +13,13 @@ import { Select } from '@/components/ui/select';
 import { Users, Plus, Edit2, Trash2, KeyRound } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { useAuthStore } from '@/lib/auth';
-import { getStaffPin, setStaffPin, deactivateStaffPin } from '@/lib/auth-db';
+import { getStaffAccess, setStaffAccess } from '@/lib/auth-db';
 import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
 import { useSettingsStore } from '@/lib/settings-store';
 import { branchOptions, type BranchId } from '@/lib/branches';
 import { getAllStaff, addStaff, updateStaff, deleteStaff, getAllPayroll, addPayroll, updatePayroll } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
+import { todayKey } from '@/lib/report-range';
 import type { Staff, Payroll } from '@/types/database';
 import type { RoleConfig } from '@/lib/settings-store';
 
@@ -39,7 +39,7 @@ export default function HRPage() {
   const removeRole = useSettingsStore((s) => s.removeRole);
   const [activeTab, setActiveTab] = useState<'staff' | 'payroll' | 'roles'>('staff');
   const [staffList, setStaffList] = useState<Staff[]>([]);
-  const [staffPins, setStaffPins] = useState<Record<string, string>>({});
+  const [hasPin, setHasPin] = useState<Set<string>>(new Set());
   const [payrollList, setPayrollList] = useState<Payroll[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddStaff, setShowAddStaff] = useState(false);
@@ -54,16 +54,10 @@ export default function HRPage() {
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<RoleConfig | null>(null);
 
   const loadData = useCallback(async () => {
-    await seedLocalData();
     const [staff, payroll] = await Promise.all([getAllStaff(scopeBranch), getAllPayroll(scopeBranch)]);
     setStaffList(staff);
     setPayrollList(payroll);
-    const pins: Record<string, string> = {};
-    for (const s of staff) {
-      const p = await getStaffPin(s.id);
-      if (p && p.is_active !== false) pins[s.id] = p.pin;
-    }
-    setStaffPins(pins);
+    setHasPin(new Set((await getStaffAccess()).map((a) => a.staff_id)));
     setLoading(false);
   }, [scopeBranch]);
 
@@ -97,26 +91,26 @@ export default function HRPage() {
       return;
     }
     const branch = (v('fbranch') || 'munuki') as BranchId | 'both';
-    const created = await addStaff({
+    let created: Staff;
+    try {
+    created = await addStaff({
       first_name: v('fname') || 'Staff',
       last_name: v('lname'),
       role: v('role') || 'attendant',
       phone: v('phone'),
       email: v('email'),
       salary: Number(v('salary') || 0),
-      hire_date: v('hire_date') || new Date().toISOString().slice(0,10),
+      hire_date: v('hire_date') || todayKey(),
       is_active: true,
       branch,
     } as any);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The staff member could not be saved.');
+      return;
+    }
     if (pinRaw) {
-      await setStaffPin({
-        staff_id: created.id,
-        first_name: created.first_name,
-        last_name: created.last_name,
-        role: created.role,
-        pin: pinRaw,
-        branch,
-      });
+      const problem = await setStaffAccess({ staff_id: created.id, pin: pinRaw });
+      if (problem) alert(`${created.first_name} was added, but the PIN was not set: ${problem}`);
     }
     await refreshCount();
     setShowAddStaff(false);
@@ -145,17 +139,15 @@ export default function HRPage() {
       is_active: (form.querySelector('#eis_active') as HTMLSelectElement).value === 'true',
       branch,
     } as any;
-    await updateStaff(editStaff.id, update);
-    const pin = pinRaw || staffPins[editStaff.id] || '';
-    if (pin && /^\d{4}$/.test(pin)) {
-      await setStaffPin({
-        staff_id: editStaff.id,
-        first_name: update.first_name,
-        last_name: update.last_name,
-        role: update.role,
-        pin,
-        branch,
-      });
+    try {
+      await updateStaff(editStaff.id, update);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The change could not be saved.');
+      return;
+    }
+    if (pinRaw) {
+      const problem = await setStaffAccess({ staff_id: editStaff.id, pin: pinRaw });
+      if (problem) { alert(problem); return; }
     }
     await refreshCount();
     setShowEditStaff(false);
@@ -165,8 +157,12 @@ export default function HRPage() {
 
   const handleDeleteStaff = async () => {
     if (!deleteStaffTarget) return;
-    await deleteStaff(deleteStaffTarget.id);
-    await deactivateStaffPin(deleteStaffTarget.id);
+    try {
+      await setStaffAccess({ staff_id: deleteStaffTarget.id, active: false });
+      await deleteStaff(deleteStaffTarget.id);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'The staff member could not be removed.');
+    }
     await refreshCount();
     setDeleteStaffTarget(null);
     await loadData();
@@ -213,7 +209,7 @@ export default function HRPage() {
       deductions,
       net_pay: base + allowances - deductions,
       status,
-      paid_at: status === 'paid' ? (paidInput || new Date().toISOString().slice(0, 10)) : null,
+      paid_at: status === 'paid' ? (paidInput || todayKey()) : null,
     });
     await refreshCount();
     setShowEditPayroll(false);
@@ -319,7 +315,6 @@ export default function HRPage() {
                   <tr className="border-b border-border bg-muted/50">
                     <th className="text-left p-3 font-medium">Name</th>
                     <th className="text-left p-3 font-medium">Role</th>
-                    <th className="text-left p-3 font-medium">Branch</th>
                     <th className="text-left p-3 font-medium">Phone</th>
                     <th className="text-left p-3 font-medium">Hire Date</th>
                     <th className="text-right p-3 font-medium">Salary</th>
@@ -334,13 +329,13 @@ export default function HRPage() {
                       <td className="p-3 font-medium">{staff.first_name} {staff.last_name}</td>
                       <td className="p-3"><Badge variant={roleColor(staff.role)}>{roleLabel(staff.role)}</Badge></td>
                       <td className="p-3 text-muted-foreground">{staff.phone}</td>
-                      <td className="p-3 text-muted-foreground">{formatDate(staff.hire_date)}</td>
+                      <td className="p-3 text-muted-foreground">{staff.hire_date ? formatDate(staff.hire_date) : 'Not set'}</td>
                       <td className="p-3 text-right font-medium">{formatCurrency(staff.salary, 'SSP')}</td>
                       <td className="p-3"><Badge variant={staff.is_active ? 'success' : 'danger'}>{staff.is_active ? 'Active' : 'Inactive'}</Badge></td>
                       {isAdmin && (
                         <td className="p-3">
-                          {staffPins[staff.id] ? (
-                            <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground"><KeyRound className="w-3.5 h-3.5" />{staffPins[staff.id]}</span>
+                          {hasPin.has(staff.id) ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground"><KeyRound className="w-3.5 h-3.5" />Set</span>
                           ) : (
                             <span className="text-xs text-muted-foreground">—</span>
                           )}
@@ -447,7 +442,6 @@ export default function HRPage() {
                   id="epin"
                   inputMode="numeric"
                   maxLength={4}
-                  defaultValue={staffPins[editStaff.id] || ''}
                   placeholder="Leave as is to keep current PIN"
                 />
               </div>
@@ -463,14 +457,13 @@ export default function HRPage() {
           <form className="space-y-4" onSubmit={handleAddStaff}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input label="First Name" id="fname" required />
-              <Input label="Last Name" id="lname" required />
-              <Select label="Role" id="role" options={roleOptions} />
-              <Select label="Branch" id="fbranch" options={branchOptions(true)} />
-              <Input label="Phone" id="phone" required />
-              <Input label="Email" id="email" type="email" required />
-              <Input label="Monthly Salary (SSP)" id="salary" type="number" required />
-              <Input label="Hire Date" id="hire_date" type="date" required />
-              <Input label="Login PIN (4 digits)" id="fpin" inputMode="numeric" maxLength={4} placeholder="e.g. 1234" />
+              <Input label="Last Name" id="lname" />
+              <Select label="Role" id="role" defaultValue="attendant" options={isOwner ? roleOptions : roleOptions.filter((r) => r.value !== 'owner')} />
+              <Input label="Phone" id="phone" />
+              <Input label="Email" id="email" type="email" />
+              <Input label="Monthly Salary (SSP)" id="salary" type="number" min={0} />
+              <Input label="Hire Date" id="hire_date" type="date" />
+              <Input label="Login PIN (4 digits)" id="fpin" inputMode="numeric" maxLength={4} pattern="[0-9]{4}" placeholder="Needed to sign in" />
             </div>
             <div className="flex justify-end gap-3">
               <Button variant="ghost" type="button" onClick={() => setShowAddStaff(false)}>Cancel</Button>

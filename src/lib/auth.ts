@@ -2,7 +2,6 @@
 
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { logLogin, logLogout } from '@/lib/audit';
 import { DEFAULT_BRANCH, normalizeBranch, type BranchId } from '@/lib/branches';
 
 export interface AuthUser {
@@ -18,7 +17,8 @@ export interface AuthUser {
   first_name: string;
   last_name: string;
   role: string;
-  pin: string;
+  /** Still on a PIN that was published with the source code. */
+  must_change_pin?: boolean;
   /** Branch assignment for this staff member: a branch id, or both = every branch. */
   branch?: BranchId | 'both';
 }
@@ -58,12 +58,11 @@ export const useAuthStore = create<AuthState>()(
       activeBranch: DEFAULT_BRANCH,
       dashboardBranch: DEFAULT_BRANCH,
       login: (user, branch) => {
-        logLogin(user.first_name, user.last_name, user.role);
         set({ user, isAuthenticated: true, activeBranch: normalizeBranch(branch), dashboardBranch: normalizeBranch(branch) });
       },
       logout: () => {
-        const current = useAuthStore.getState().user;
-        if (current) logLogout(current.first_name, current.last_name, current.role);
+        // The server ends the session and writes the log entry.
+        void fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
         set({ user: null, isAuthenticated: false });
       },
       setActiveBranch: (branch) => set({ activeBranch: normalizeBranch(branch) }),

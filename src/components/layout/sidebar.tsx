@@ -8,7 +8,7 @@ import { branchLabel } from '@/lib/branches';
 import { cn } from '@/lib/utils';
 import {
   LayoutDashboard, Package, ShoppingCart, CreditCard,
-  Users, BarChart3, Settings, X, LogOut, ScanLine, FileText, Receipt
+  Users, BarChart3, Settings, X, LogOut, ScanLine, FileText, Receipt, BookUser
 } from 'lucide-react';
 
 import { useSettingsStore } from '@/lib/settings-store';
@@ -30,12 +30,12 @@ const navItems: NavItem[] = [
   { href: '/pos', label: 'POS', icon: ScanLine, roles: ALL_ROLES },
   { href: '/inventory', label: 'Inventory', icon: Package, roles: MANAGEMENT_ROLES },
   { href: '/sales', label: 'Sales', icon: ShoppingCart, roles: MANAGEMENT_ROLES },
-  { href: '/invoices', label: 'Invoices', icon: FileText, roles: MANAGEMENT_ROLES },
+  { href: '/credit', label: 'Credit Book', icon: BookUser, roles: MANAGEMENT_ROLES },
   { href: '/expenses', label: 'Expenses', icon: CreditCard, roles: ALL_ROLES },
   { href: '/hr', label: 'HR & Payroll', icon: Users, roles: MANAGEMENT_ROLES },
   { href: '/reports', label: 'Reports', icon: BarChart3, roles: MANAGEMENT_ROLES },
   { href: '/daily-close', label: 'Daily Close', icon: Receipt, roles: ALL_ROLES },
-  { href: '/settings', label: 'Settings', icon: Settings, roles: MANAGEMENT_ROLES },
+  { href: '/settings', label: 'Settings', icon: Settings, roles: ['owner'] },
   { href: '/audit-log', label: 'Audit Log', icon: FileText, roles: ['owner'] },
 ];
 
@@ -152,7 +152,7 @@ export function Sidebar() {
           {user && (
             <div className="flex items-center gap-3 px-2 mb-2">
               <div className="w-8 h-8 rounded-full bg-[#f0e3cd] flex items-center justify-center text-xs font-bold text-[#5a4632]">
-                {user.first_name[0]}{user.last_name[0]}
+                {user.first_name?.[0]}{user.last_name?.[0]}
               </div>
               <div className="flex-1 text-xs min-w-0">
                 <p className="font-medium truncate text-[#3a2415]">{user.first_name} {user.last_name}</p>

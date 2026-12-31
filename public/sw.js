@@ -1,19 +1,31 @@
-const CACHE = 'munuki-pos-v4';
-const CORE = ['/', '/pos', '/dashboard', '/inventory', '/sales', '/expenses', '/daily-close', '/reports', '/settings', '/manifest.json'];
+const CACHE = 'munuki-pos-v5';
+const CORE = ['/', '/pos', '/dashboard', '/inventory', '/sales', '/expenses', '/credit', '/daily-close', '/reports', '/settings', '/hr', '/audit-log', '/manifest.json'];
+
+/** Reads the whole answer before storing it, with a limit, so one slow file cannot hold up the install. */
+async function store(cache, url) {
+  const res = await fetch(url, { credentials: 'same-origin', signal: AbortSignal.timeout(15000) });
+  if (!res.ok) return null;
+  const body = await res.arrayBuffer();
+  await cache.put(url, new Response(body, { status: 200, headers: res.headers }));
+  return body;
+}
 
 async function precache() {
   const cache = await caches.open(CACHE);
-  await Promise.all(CORE.map(async (url) => {
+  const assets = new Set();
+  for (const url of CORE) {
     try {
-      const res = await fetch(url, { credentials: 'same-origin' });
-      if (res.ok) {
-        await cache.put(url, res.clone());
-        const text = await res.text();
-        const urls = [...text.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1]).filter(u => u.startsWith('/_next/') || u.startsWith('/icons/'));
-        await Promise.all(urls.map(u => fetch(u).then(r => { if (r.ok) return cache.put(u, r); }).catch(() => null)));
+      const body = await store(cache, url);
+      if (!body) continue;
+      const text = new TextDecoder().decode(body);
+      for (const m of text.matchAll(/(?:src|href)="([^"]+)"/g)) {
+        if (m[1].startsWith('/_next/') || m[1].startsWith('/icons/')) assets.add(m[1]);
       }
-    } catch {}
-  }));
+    } catch { /* offline part-way: it is stored on the next visit instead */ }
+  }
+  for (const url of assets) {
+    try { await store(cache, url); } catch { /* same */ }
+  }
 }
 
 self.addEventListener('install', (event) => {
@@ -23,8 +35,15 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    const old = keys.filter((k) => k !== CACHE);
+    await Promise.all(old.map((k) => caches.delete(k)));
     await self.clients.claim();
+    // A till left open would keep running the previous version, whose sales the
+    // server no longer accepts. Reload it once onto this one.
+    if (old.length) {
+      const open = await self.clients.matchAll({ type: 'window' });
+      await Promise.all(open.map((c) => c.navigate(c.url).catch(() => null)));
+    }
   })());
 });
 

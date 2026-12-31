@@ -1,4 +1,5 @@
 
+import { shopNow } from '@/lib/clock';
 import { supabase } from '@/lib/supabase';
 import { useAuthStore, staffIdFromSession } from '@/lib/auth';
 import { getActiveBranch } from '@/lib/auth';
@@ -9,7 +10,7 @@ function generateId(): string {
 }
 
 function now(): string {
-  return new Date().toISOString();
+  return shopNow().toISOString();
 }
 
 function getCurrentUser(): { id: string; name: string; role: string } {
@@ -112,7 +113,6 @@ export async function logAudit(
     created_at: now(),
   };
 
-  try { await (null as any).add(entry); } catch { /* ignore */ }
   try {
     // `staff_id` is a UUID FK, so an entry written without a signed-in staff
     // member (or with a legacy `auth-…` key) cannot be stored remotely. Push
@@ -154,26 +154,6 @@ export async function logUpdate(entityType: string, entityId: string, entityName
 export async function logDelete(entityType: string, entityId: string, entityName: string, oldValues: Record<string, unknown>): Promise<void> {
   const desc = `${capitalize(entityType)} "${entityName}" was deleted`;
   await logAudit('delete', entityType, entityId, entityName, desc, oldValues, null);
-}
-
-export async function logSale(saleId: string, invoiceNumber: string, total: number, currency: string, itemCount: number): Promise<void> {
-  const desc = `Sale completed — Invoice ${invoiceNumber}, ${itemCount} item(s), total ${currency} ${total.toLocaleString()}`;
-  await logAudit('create', 'sale', saleId, invoiceNumber, desc, null, { invoice_number: invoiceNumber, total, currency, items: itemCount });
-}
-
-export async function logPurchase(purchaseId: string, invoiceNumber: string, total: number, currency: string): Promise<void> {
-  const desc = `Purchase recorded — Invoice ${invoiceNumber}, total ${currency} ${total.toLocaleString()}`;
-  await logAudit('create', 'purchase', purchaseId, invoiceNumber, desc, null, { invoice_number: invoiceNumber, total, currency });
-}
-
-export async function logLogin(userFirst: string, userLast: string, role: string): Promise<void> {
-  const desc = `${userFirst} ${userLast} (${capitalize(role.replace('_', ' '))}) logged in`;
-  await logAudit('login', 'auth', null, `${userFirst} ${userLast}`, desc);
-}
-
-export async function logLogout(userFirst: string, userLast: string, role: string): Promise<void> {
-  const desc = `${userFirst} ${userLast} (${capitalize(role.replace('_', ' '))}) logged out`;
-  await logAudit('logout', 'auth', null, `${userFirst} ${userLast}`, desc);
 }
 
 export async function logSettingsChange(oldSettings: Record<string, unknown>, newSettings: Record<string, unknown>): Promise<void> {

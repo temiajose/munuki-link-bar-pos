@@ -10,7 +10,8 @@ import { Search, History, Download, RotateCcw } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { getAllAuditLogs } from '@/lib/offline-db';
-import { useAuthStore } from '@/lib/auth';
+import { formatTime } from '@/lib/clock';
+import { todayKey } from '@/lib/report-range';
 import { formatDate, formatDateTime } from '@/lib/utils';
 import type { AuditLog } from '@/types/database';
 
@@ -44,8 +45,6 @@ const entityLabels: Record<string, string> = {
 };
 
 export default function AuditLogPage() {
-  const { dashboardBranch, activeBranch, user } = useAuthStore();
-  const scopeBranch = user?.role === 'owner' ? dashboardBranch : activeBranch;
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -54,7 +53,7 @@ export default function AuditLogPage() {
   const [staffFilter, setStaffFilter] = useState('all');
 
   const load = useCallback(async () => {
-    const all = await getAllAuditLogs(scopeBranch);
+    const all = await getAllAuditLogs();
     setLogs(all);
     setLoading(false);
   }, []);
@@ -80,7 +79,7 @@ export default function AuditLogPage() {
   const exportLogs = () => {
     const rows = filtered.map((l) => ({
       Date: formatDateTime(l.created_at),
-      Time: new Date(l.created_at).toLocaleTimeString(),
+      Time: formatTime(l.created_at),
       Staff: l.staff_name,
       Role: l.staff_role,
       Action: actionLabels[l.action] || l.action,
@@ -96,7 +95,7 @@ export default function AuditLogPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `audit-log-${todayKey()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -169,7 +168,7 @@ export default function AuditLogPage() {
                     <tr key={log.id} className="border-b border-border hover:bg-muted/30 align-top">
                       <td className="p-3 whitespace-nowrap">
                         <div className="font-medium">{formatDate(log.created_at)}</div>
-                        <div className="text-xs text-muted-foreground">{new Date(log.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                        <div className="text-xs text-muted-foreground">{formatTime(log.created_at)}</div>
                       </td>
                       <td className="p-3 whitespace-nowrap">
                         <div className="font-medium">{log.staff_name}</div>

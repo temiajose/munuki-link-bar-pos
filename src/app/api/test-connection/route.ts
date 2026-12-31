@@ -1,16 +1,16 @@
-import { NextResponse } from 'next/server';
-import { getSql, ensureSchema } from '@/lib/neon';
+import { getSql } from '@/lib/neon';
+import { json } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/** Health check. Open to anyone, so it says up or down and nothing else. */
 export async function GET() {
   try {
-    await ensureSchema();
-    const sql = getSql();
-    const rows = await sql.query('SELECT 1 as ok');
-    return NextResponse.json({ ok: true, rows });
-  } catch (e: any) {
-    return NextResponse.json({ ok: false, error: e?.message || String(e) }, { status: 500 });
+    await getSql().query('SELECT 1');
+    return json({ ok: true });
+  } catch (e) {
+    console.error(e);
+    return json({ ok: false }, 503);
   }
 }

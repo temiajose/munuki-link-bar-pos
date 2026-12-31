@@ -14,11 +14,10 @@ import { useAuthStore } from '@/lib/auth';
 import { BRANCHES, branchLabel, normalizeBranch, type BranchId } from '@/lib/branches';
 import {
   getAllSales, getAllExpenses, getAllPurchases,
-  getDailyCloses, getDailyCloseByDate, addDailyClose, updateDailyClose, deleteDailyClose,
+  getDailyCloses, getDailyCloseByDate, addDailyClose, updateDailyClose, deleteDailyClose, getCreditPayments,
 } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
 import { dateKey, todayKey, parseKey } from '@/lib/report-range';
-import type { Sale, Expense, Purchase, DailyClose } from '@/types/database';
+import type { Sale, Expense, Purchase, DailyClose, CreditPayment } from '@/types/database';
 
 interface Totals {
   ssp: number;
@@ -32,6 +31,8 @@ interface Breakdown {
   totals: Totals;
   exp: Totals;
   pur: Totals;
+  /** Cash customers paid back on earlier credit. It is in the drawer too. */
+  repaid: Totals;
 }
 
 /**
@@ -39,7 +40,7 @@ interface Breakdown {
  * recompute it from a fresh read of IndexedDB instead of trusting the copy React
  * rendered minutes ago.
  */
-function buildBreakdown(sales: Sale[], expenses: Expense[], purchases: Purchase[]): Breakdown {
+function buildBreakdown(sales: Sale[], expenses: Expense[], purchases: Purchase[], credit: CreditPayment[]): Breakdown {
   const byMethod: Record<string, Totals> = {
     cash: emptyTotals(), card: emptyTotals(), transfer: emptyTotals(), credit: emptyTotals(),
   };
@@ -56,11 +57,16 @@ function buildBreakdown(sales: Sale[], expenses: Expense[], purchases: Purchase[
     if (e.currency === 'USD') exp.usd += amount; else exp.ssp += amount;
   }
   const pur = emptyTotals();
-  for (const p of purchases) {
+  // Stock paid for by transfer or on account never left the drawer.
+  for (const p of purchases.filter((x) => x.paid_from_till)) {
     const amount = Number(p.total) || 0;
     if (p.currency === 'USD') pur.usd += amount; else pur.ssp += amount;
   }
-  return { byMethod, totals, exp, pur };
+  const repaid = emptyTotals();
+  for (const c of credit.filter((x) => x.payment_method === 'cash')) {
+    if (c.currency === 'USD') repaid.usd += c.amount; else repaid.ssp += c.amount;
+  }
+  return { byMethod, totals, exp, pur, repaid };
 }
 
 export default function DailyClosePage() {
@@ -81,6 +87,7 @@ export default function DailyClosePage() {
   const [sales, setSales] = useState<Sale[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [credit, setCredit] = useState<CreditPayment[]>([]);
   const [history, setHistory] = useState<DailyClose[]>([]);
   const [todayClose, setTodayClose] = useState<DailyClose | null>(null);
 
@@ -110,14 +117,14 @@ export default function DailyClosePage() {
   const loadData = useCallback(async () => {
     try {
       setLoadError(null);
-      await seedLocalData();
       const day = businessDate;
-      const [s, e, pu, closes, tc] = await Promise.all([
-        getAllSales(branch), getAllExpenses(branch), getAllPurchases(branch), getDailyCloses(branch), getDailyCloseByDate(day, branch),
+      const [s, e, pu, closes, tc, cp] = await Promise.all([
+        getAllSales(branch), getAllExpenses(branch), getAllPurchases(branch), getDailyCloses(), getDailyCloseByDate(day), getCreditPayments(),
       ]);
       setSales(s);
       setExpenses(e);
       setPurchases(pu);
+      setCredit(cp);
       setHistory(closes);
       setTodayClose(tc);
     } catch (error) {
@@ -179,9 +186,16 @@ export default function DailyClosePage() {
     [purchases, businessDate]
   );
 
+  const dayCredit = useMemo(
+    () => credit.filter(c => dateKey(new Date(c.created_at)) === businessDate),
+    [credit, businessDate]
+  );
+  /** Tabs nobody has paid yet. Closing the day with these open hides money owed. */
+  const openTabs = useMemo(() => sales.filter(s => s.status === 'open'), [sales]);
+
   const breakdown = useMemo(
-    () => buildBreakdown(daySales, dayExpenses, dayPurchases),
-    [daySales, dayExpenses, dayPurchases],
+    () => buildBreakdown(daySales, dayExpenses, dayPurchases, dayCredit),
+    [daySales, dayExpenses, dayPurchases, dayCredit],
   );
 
   // Gross cash in versus change out, so the owner can see both halves of the
@@ -193,8 +207,8 @@ export default function DailyClosePage() {
   // perfectly balanced day look short by exactly what was spent.
   const openingSsp = useMemo(() => Number(openingFloatSsp) || 0, [openingFloatSsp]);
   const openingUsd = useMemo(() => Number(openingFloatUsd) || 0, [openingFloatUsd]);
-  const expectedCashSsp = openingSsp + breakdown.byMethod.cash.ssp - breakdown.exp.ssp - breakdown.pur.ssp;
-  const expectedCashUsd = openingUsd + breakdown.byMethod.cash.usd - breakdown.exp.usd - breakdown.pur.usd;
+  const expectedCashSsp = openingSsp + breakdown.byMethod.cash.ssp + breakdown.repaid.ssp - breakdown.exp.ssp - breakdown.pur.ssp;
+  const expectedCashUsd = openingUsd + breakdown.byMethod.cash.usd + breakdown.repaid.usd - breakdown.exp.usd - breakdown.pur.usd;
   const countedSsp = useMemo(() => Number(countedCashSsp) || 0, [countedCashSsp]);
   const countedUsd = useMemo(() => Number(countedCashUsd) || 0, [countedCashUsd]);
 
@@ -218,6 +232,8 @@ export default function DailyClosePage() {
       openingUsd: todayClose!.opening_float_usd || 0,
       cashSsp: todayClose!.cash_ssp,
       cashUsd: todayClose!.cash_usd,
+      repaidSsp: todayClose!.credit_repaid_ssp || 0,
+      repaidUsd: todayClose!.credit_repaid_usd || 0,
       expSsp: todayClose!.expenses_total_ssp,
       expUsd: todayClose!.expenses_total_usd,
       purSsp: todayClose!.purchases_total_ssp,
@@ -228,6 +244,8 @@ export default function DailyClosePage() {
       openingUsd,
       cashSsp: breakdown.byMethod.cash.ssp,
       cashUsd: breakdown.byMethod.cash.usd,
+      repaidSsp: breakdown.repaid.ssp,
+      repaidUsd: breakdown.repaid.usd,
       expSsp: breakdown.exp.ssp,
       expUsd: breakdown.exp.usd,
       purSsp: breakdown.pur.ssp,
@@ -259,8 +277,8 @@ export default function DailyClosePage() {
       // The page becomes usable before a background sync finishes, so a close
       // taken in that window used to snapshot 0 sales even though the sales
       // were already in IndexedDB.
-      const [s, e, pu] = await Promise.all([
-        getAllSales(branch), getAllExpenses(branch), getAllPurchases(branch),
+      const [s, e, pu, cp] = await Promise.all([
+        getAllSales(branch), getAllExpenses(branch), getAllPurchases(branch), getCreditPayments(),
       ]);
       setSales(s);
       setExpenses(e);
@@ -268,18 +286,19 @@ export default function DailyClosePage() {
       const freshSales = s.filter(x => dateKey(new Date(x.created_at)) === day && x.status === 'completed');
       const freshExpenses = e.filter(x => x.date === day);
       const freshPurchases = pu.filter(x => dateKey(new Date(x.created_at)) === day);
-      const fresh = buildBreakdown(freshSales, freshExpenses, freshPurchases);
+      const freshCredit = cp.filter(x => dateKey(new Date(x.created_at)) === day);
+      const fresh = buildBreakdown(freshSales, freshExpenses, freshPurchases, freshCredit);
 
       const freshOpeningSsp = Number(openingFloatSsp) || 0;
       const freshOpeningUsd = Number(openingFloatUsd) || 0;
-      const freshExpectedSsp = freshOpeningSsp + fresh.byMethod.cash.ssp - fresh.exp.ssp - fresh.pur.ssp;
-      const freshExpectedUsd = freshOpeningUsd + fresh.byMethod.cash.usd - fresh.exp.usd - fresh.pur.usd;
+      const freshExpectedSsp = freshOpeningSsp + fresh.byMethod.cash.ssp + fresh.repaid.ssp - fresh.exp.ssp - fresh.pur.ssp;
+      const freshExpectedUsd = freshOpeningUsd + fresh.byMethod.cash.usd + fresh.repaid.usd - fresh.exp.usd - fresh.pur.usd;
       const freshCountedSsp = Number(countedCashSsp) || 0;
       const freshCountedUsd = Number(countedCashUsd) || 0;
 
       // Another tab or till may have closed this branch/day while this page
       // was open. Adopt it rather than silently overwriting it.
-      const existing = todayClose ?? await getDailyCloseByDate(day, branch);
+      const existing = todayClose ?? await getDailyCloseByDate(day);
       if (existing && !editing) {
         setTodayClose(existing);
         setSaveError('This day was already closed on another till. Review the saved report, then use Correct if it needs changing.');
@@ -300,6 +319,8 @@ export default function DailyClosePage() {
         card_usd: fresh.byMethod.card.usd,
         credit_ssp: fresh.byMethod.credit.ssp,
         credit_usd: fresh.byMethod.credit.usd,
+        credit_repaid_ssp: fresh.repaid.ssp,
+        credit_repaid_usd: fresh.repaid.usd,
         expenses_total_ssp: fresh.exp.ssp,
         expenses_total_usd: fresh.exp.usd,
         purchases_total_ssp: fresh.pur.ssp,
@@ -316,11 +337,8 @@ export default function DailyClosePage() {
         notes: notes.trim() || null,
         closed_by: `${user.first_name} ${user.last_name}`.trim(),
       };
-      const close = todayClose && editing
-        ? await updateDailyClose(todayClose.id, payload)
-        : await addDailyClose(payload);
-      if (!close) throw new Error('The close could not be written to this device.');
-      setTodayClose(close);
+      if (todayClose && editing) await updateDailyClose(todayClose.id, payload);
+      else await addDailyClose(payload);
       setEditing(false);
       setSaved(true);
       await loadData();
@@ -409,7 +427,7 @@ export default function DailyClosePage() {
               <CheckCircle2 className="w-5 h-5 text-green-600" />
               <div>
                 <p className="text-sm font-medium text-green-800">Daily close saved for {businessDate} · {branchLabel(branch)}</p>
-                <p className="text-xs text-green-700">Saved to the server. Print the Z-report for your records.</p>
+                <p className="text-xs text-green-700">Print the Z-report for your records.</p>
               </div>
             </div>
           )}
@@ -432,6 +450,14 @@ export default function DailyClosePage() {
               )}
             </div>
           )}
+          {openTabs.length > 0 && !todayClose && (
+            <div className="no-print rounded-lg bg-amber-50 border border-amber-200 p-4 flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+              <p className="text-sm text-amber-900">
+                {openTabs.length} {openTabs.length === 1 ? 'tab is' : 'tabs are'} still unpaid ({openTabs.map((t) => t.table_name || t.invoice_number).join(', ')}), worth {formatCurrency(openTabs.reduce((n, t) => n + t.total, 0), 'SSP')}. They are not in these figures.
+              </p>
+            </div>
+          )}
           {closesForDay.length > 1 && (
             <div className="no-print rounded-lg bg-red-50 border border-red-200 p-4 flex items-center gap-3">
               <AlertTriangle className="w-5 h-5 text-red-600" />
@@ -446,7 +472,7 @@ export default function DailyClosePage() {
             {/* Live summary */}
             <Card className="print:col-span-2">
               <CardHeader>
-                <CardTitle>Today&apos;s Sales Summary</CardTitle>
+                <CardTitle>Sales Summary</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="overflow-x-auto">
@@ -480,7 +506,7 @@ export default function DailyClosePage() {
                     <p className="text-sm font-bold">{formatCurrency(breakdown.exp.ssp, 'SSP')}{breakdown.exp.usd > 0 && ` · ${formatCurrency(breakdown.exp.usd, 'USD')}`}</p>
                   </div>
                   <div className="rounded-lg bg-muted p-3">
-                    <p className="text-xs text-muted-foreground">Purchases Today</p>
+                    <p className="text-xs text-muted-foreground">Stock paid from the till</p>
                     <p className="text-sm font-bold">{formatCurrency(breakdown.pur.ssp, 'SSP')}{breakdown.pur.usd > 0 && ` · ${formatCurrency(breakdown.pur.usd, 'USD')}`}</p>
                   </div>
                   <div className="rounded-lg bg-primary-50 p-3">
@@ -563,8 +589,9 @@ export default function DailyClosePage() {
                   <div className="space-y-1">
                     <div className="flex justify-between"><span className="text-muted-foreground">Opening float</span><span>{formatCurrency(recon.openingSsp, 'SSP')}{recon.openingUsd > 0 && ` · ${formatCurrency(recon.openingUsd, 'USD')}`}</span></div>
                     <div className="flex justify-between"><span className="text-muted-foreground">+ Cash sales (net)</span><span>{formatCurrency(recon.cashSsp, 'SSP')}{recon.cashUsd > 0 && ` · ${formatCurrency(recon.cashUsd, 'USD')}`}</span></div>
+                    {(recon.repaidSsp > 0 || recon.repaidUsd > 0) && <div className="flex justify-between"><span className="text-muted-foreground">+ Credit repaid in cash</span><span>{formatCurrency(recon.repaidSsp, 'SSP')}{recon.repaidUsd > 0 && ` · ${formatCurrency(recon.repaidUsd, 'USD')}`}</span></div>}
                     <div className="flex justify-between"><span className="text-muted-foreground">− Expenses paid</span><span>{formatCurrency(recon.expSsp, 'SSP')}{recon.expUsd > 0 && ` · ${formatCurrency(recon.expUsd, 'USD')}`}</span></div>
-                    <div className="flex justify-between"><span className="text-muted-foreground">− Purchases paid</span><span>{formatCurrency(recon.purSsp, 'SSP')}{recon.purUsd > 0 && ` · ${formatCurrency(recon.purUsd, 'USD')}`}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">− Stock paid from the till</span><span>{formatCurrency(recon.purSsp, 'SSP')}{recon.purUsd > 0 && ` · ${formatCurrency(recon.purUsd, 'USD')}`}</span></div>
                     <div className="flex justify-between font-bold border-t border-border pt-1"><span>Expected</span><span>{formatCurrency(displayExpectedSsp, 'SSP')}{displayExpectedUsd !== 0 && ` · ${formatCurrency(displayExpectedUsd, 'USD')}`}</span></div>
                   </div>
                 </div>

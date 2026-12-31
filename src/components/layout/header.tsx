@@ -1,19 +1,21 @@
 'use client';
 
 import { useAppStore } from '@/lib/store';
+import { SHOP_TIME_ZONE, shopNow } from '@/lib/clock';
 import { useSync } from '@/lib/use-sync';
 import { Menu, Wifi, WifiOff, RefreshCw, AlertTriangle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export function Header() {
-  const { toggleSidebar, isOnline } = useAppStore();
-  const { syncing, syncNow, lastSyncError } = useSync();
+  const { toggleSidebar } = useAppStore();
+  const { syncing, syncNow, lastSyncError, online: isOnline } = useSync();
   const [currentTime, setCurrentTime] = useState('');
 
   useEffect(() => {
     const update = () => {
       setCurrentTime(
-        new Date().toLocaleString('en-SS', {
+        shopNow().toLocaleString('en-GB', {
+          timeZone: SHOP_TIME_ZONE,
           weekday: 'short',
           year: 'numeric',
           month: 'short',

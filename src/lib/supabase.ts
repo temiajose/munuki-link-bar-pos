@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { learnServerTime } from '@/lib/clock';
+
 /**
  * Neon-backed shim that preserves the small Supabase-like surface used by the app.
  * The actual database is Neon Postgres, accessed via /api/db.
@@ -6,30 +8,32 @@
 
 type Filter = { type: 'eq' | 'gt'; column: string; value: unknown };
 
-type Result<T = any> = { data: T | null; error: { message: string; code?: string } | null; status?: number };
+export type Result<T = any> = { data: T | null; error: { message: string; code?: string } | null; status?: number };
 
-async function callDb(body: Record<string, unknown>, signal?: AbortSignal): Promise<Result> {
+/** One request to the server. `status` 0 means it never answered. */
+export async function callApi(path: string, body?: unknown, signal?: AbortSignal): Promise<Result> {
+  const sentAt = Date.now();
+  const timeout = AbortSignal.timeout(8_000);
   try {
-    const res = await fetch('/api/db', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
+    const res = await fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    const json = await res.json().catch(() => ({ data: null, error: { message: `HTTP ${res.status}` } }));
-    if (!res.ok) {
-      return {
-        data: json?.data ?? null,
-        error: json?.error || { message: `HTTP ${res.status}` },
-        status: res.status,
-      };
+    learnServerTime(res.headers.get('x-server-time'), sentAt);
+    const answer = await res.json().catch(() => null);
+    if (!res.ok || !answer) {
+      return { data: null, error: answer?.error || { message: `The server answered ${res.status}.` }, status: res.ok ? 502 : res.status };
     }
-    return { data: json?.data ?? null, error: json?.error ?? null, status: res.status };
+    return { data: answer.data ?? null, error: answer.error ?? null, status: res.status };
   } catch (e: any) {
-    if (e?.name === 'AbortError') throw e;
-    return { data: null, error: { message: e?.message || String(e) }, status: 0 };
+    return { data: null, error: { message: 'No connection to the server.', code: e?.name }, status: 0 };
   }
 }
+
+const callDb = (body: Record<string, unknown>, signal?: AbortSignal) => callApi('/api/db', body, signal);
 
 class QueryBuilder {
   private table: string;
@@ -117,18 +121,4 @@ function from(table: string) {
   };
 }
 
-// No-op realtime channel (polling/sync handles freshness).
-function channel(_name: string) {
-  const ch = {
-    on() { return ch; },
-    subscribe() { return ch; },
-  };
-  return ch;
-}
-async function removeChannel(_ch: any) { return; }
-
-export const supabase: any = { from, channel, removeChannel };
-
-export function getSupabaseAdmin() {
-  return supabase;
-}
+export const supabase: any = { from };

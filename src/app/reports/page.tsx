@@ -15,7 +15,8 @@ import {
   getAllProducts, getAllSales, getAllExpenses, getAllPurchases, getAllStaff,
   getAllSaleItems,
 } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
+import { downloadExcel, type SheetSpec } from '@/lib/excel';
+import { formatTime } from '@/lib/clock';
 import {
   type PeriodPreset, resolveRange, rangeLabel, rangeSlug,
   inRange, eachDay, daysInRange, todayKey, dateKey,
@@ -52,7 +53,6 @@ export default function ReportsPage() {
   });
 
   const loadData = useCallback(async () => {
-    await seedLocalData();
     const [p, s, e, pu, st, si] = await Promise.all([
       getAllProducts(scopeBranch), getAllSales(scopeBranch), getAllExpenses(scopeBranch), getAllPurchases(scopeBranch), getAllStaff(scopeBranch), getAllSaleItems(scopeBranch),
     ]);
@@ -179,7 +179,7 @@ export default function ReportsPage() {
       const sale = periodSales.find(s => s.id === item.sale_id);
       const revenue = toSsp(item.total, sale?.currency);
       const entry = tally[item.product_id] ||= { name: 'Unknown', sold: 0, revenue: 0 };
-      entry.name = productMap.get(item.product_id)?.name || 'Unknown';
+      entry.name = item.product_name || productMap.get(item.product_id)?.name || 'Unknown';
       entry.sold += item.quantity;
       entry.revenue += revenue;
     }
@@ -196,7 +196,7 @@ export default function ReportsPage() {
       const cost = toSsp((product?.cost_price || 0) * item.quantity, product?.currency);
       const entry = tally[item.product_id] ||= {
         productId: item.product_id,
-        name: product?.name || 'Unknown',
+        name: item.product_name || product?.name || 'Unknown',
         category: product?.category || 'Uncategorised',
         sold: 0, revenue: 0, cost: 0, profit: 0,
       };
@@ -252,88 +252,49 @@ export default function ReportsPage() {
   );
 
   // ─── Exports, all scoped to the chosen period ───────────────────────────
-  const exportSales = async () => {
-    const XLSX = await import('xlsx');
-    const data = periodSales.map(s => ({
-      Invoice: s.invoice_number,
-      Date: localDay(s.created_at),
-      Time: new Date(s.created_at).toLocaleTimeString(),
-      Items: saleItems.filter(i => i.sale_id === s.id).reduce((n, i) => n + i.quantity, 0),
-      Total: s.total,
-      Currency: s.currency,
-      'Total (SSP)': toSsp(s.total, s.currency),
-      Payment: s.payment_method,
-      'Cash Received': s.amount_paid ?? '',
-      'Change Given': s.change_due ?? '',
-      Staff: staffNameMap[s.user_id] || 'Unknown',
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Sales');
-    XLSX.writeFile(wb, `munuki-link-bar-pos-sales-${slug}.xlsx`);
-  };
+  const itemsOf = (saleId: string) => saleItems.filter(i => i.sale_id === saleId);
+  const itemName = (i: SaleItem) => i.product_name || productMap.get(i.product_id)?.name || 'Unknown';
 
-  const exportExpenses = async () => {
-    const XLSX = await import('xlsx');
-    const data = periodExpenses.map(e => ({
-      Date: e.date,
-      Category: e.category,
-      Description: e.description,
-      Amount: e.amount,
-      Currency: e.currency,
-      'Amount (SSP)': toSsp(e.amount, e.currency),
-      Staff: staffNameMap[e.user_id] || 'Unknown',
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Expenses');
-    XLSX.writeFile(wb, `munuki-link-bar-pos-expenses-${slug}.xlsx`);
-  };
-
-  const exportInventory = async () => {
-    const XLSX = await import('xlsx');
-    const data = products.map(p => ({
-      Name: p.name,
-      'SKU': p.sku, 'Product Code': p.product_code,
-      Category: p.category,
-      Stock: p.quantity_in_stock,
-      'Unit Price': p.unit_price,
-      'Cost Price': p.cost_price,
-      Currency: p.currency,
-      Manufacturer: p.manufacturer,
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
-    XLSX.writeFile(wb, `munuki-link-bar-pos-inventory-${slug}.xlsx`);
-  };
-
-  const exportAll = async () => {
-    const XLSX = await import('xlsx');
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dailyRows.map(r => ({
-      Date: r.day, Income: r.income, Expenses: r.expenseTotal, Net: r.net,
-      Transactions: r.transactions, 'Expenses Logged': r.expenses,
-    }))), 'Daily Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(periodSales.map(s => ({
-      Invoice: s.invoice_number, Date: localDay(s.created_at), Total: s.total,
-      Currency: s.currency, 'Total (SSP)': toSsp(s.total, s.currency),
-      Payment: s.payment_method, Status: s.status,
-      'Cash Received': s.amount_paid ?? '', 'Change Given': s.change_due ?? '',
-    }))), 'Sales');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(periodExpenses.map(e => ({
-      Date: e.date, Category: e.category, Description: e.description,
-      Amount: e.amount, Currency: e.currency, 'Amount (SSP)': toSsp(e.amount, e.currency),
-    }))), 'Expenses');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(topProducts.map(p => ({
-      Product: p.name, 'Units Sold': p.sold, 'Revenue (SSP)': p.revenue,
-    }))), 'Top Products');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(products.map(p => ({
-      Name: p.name, 'SKU': p.sku, Stock: p.quantity_in_stock,
-      Price: p.unit_price, Currency: p.currency,
-    }))), 'Inventory');
-    XLSX.writeFile(wb, `munuki-link-bar-pos-report-${slug}.xlsx`);
-  };
+  const salesSheet = (): SheetSpec => ({
+    name: 'Sales', title: `Sales, ${label}`, sum: ['Total (SSP)'], landscape: true,
+    columns: ['Invoice', 'Date', 'Time', 'Table', 'Items', 'Total', 'Currency', 'Total (SSP)', 'Payment', 'Staff'],
+    rows: periodSales.map(s => ({
+      Invoice: s.invoice_number, Date: localDay(s.created_at), Time: formatTime(s.created_at), Table: s.table_name,
+      Items: itemsOf(s.id).map(i => `${i.quantity} × ${itemName(i)}`).join(', ') || 'Not recorded',
+      Total: s.total, Currency: s.currency, 'Total (SSP)': toSsp(s.total, s.currency),
+      Payment: s.payment_method, Staff: s.staff_name || staffNameMap[s.user_id] || 'Unknown',
+    })),
+  });
+  const itemsSheet = (): SheetSpec => ({
+    name: 'Items sold', title: `Items sold, ${label}`, sum: ['Quantity', 'Amount (SSP)'],
+    columns: ['Item', 'Quantity', 'Amount (SSP)'],
+    rows: topProducts.map(p => ({ Item: p.name, Quantity: p.sold, 'Amount (SSP)': p.revenue })),
+  });
+  const expensesSheet = (): SheetSpec => ({
+    name: 'Expenses', title: `Expenses, ${label}`, sum: ['Amount (SSP)'],
+    columns: ['Date', 'Category', 'Description', 'Amount', 'Currency', 'Amount (SSP)', 'Staff'],
+    rows: periodExpenses.map(e => ({
+      Date: e.date, Category: e.category, Description: e.description, Amount: e.amount, Currency: e.currency,
+      'Amount (SSP)': toSsp(e.amount, e.currency), Staff: staffNameMap[e.user_id] || 'Unknown',
+    })),
+  });
+  const inventorySheet = (): SheetSpec => ({
+    name: 'Inventory', title: 'Stock on hand', sum: ['Value (SSP)'],
+    columns: ['Name', 'SKU', 'Category', 'Stock', 'Reorder at', 'Selling price', 'Cost price', 'Currency', 'Value (SSP)'],
+    rows: products.map(p => ({
+      Name: p.name, SKU: p.sku, Category: p.category, Stock: p.quantity_in_stock, 'Reorder at': p.reorder_level,
+      'Selling price': p.unit_price, 'Cost price': p.cost_price, Currency: p.currency,
+      'Value (SSP)': toSsp(p.quantity_in_stock * (p.cost_price || 0), p.currency),
+    })),
+  });
+  const dailySheet = (): SheetSpec => ({
+    name: 'Daily summary', title: `Daily summary, ${label}`, sum: ['Sales (SSP)', 'Expenses (SSP)', 'Left (SSP)', 'Sales made'],
+    rows: dailyRows.map(r => ({ Date: r.day, 'Sales made': r.transactions, 'Sales (SSP)': r.income, 'Expenses (SSP)': r.expenseTotal, 'Left (SSP)': r.net })),
+  });
+  const exportSales = () => downloadExcel(`munuki-sales-${slug}.xlsx`, [salesSheet(), itemsSheet()]);
+  const exportExpenses = () => downloadExcel(`munuki-expenses-${slug}.xlsx`, [expensesSheet()]);
+  const exportInventory = () => downloadExcel(`munuki-inventory-${todayKey()}.xlsx`, [inventorySheet()]);
+  const exportAll = () => downloadExcel(`munuki-report-${slug}.xlsx`, [dailySheet(), salesSheet(), itemsSheet(), expensesSheet(), inventorySheet()]);
 
   return (
     <AuthGuard>
@@ -585,7 +546,7 @@ export default function ReportsPage() {
                     <tr key={s.id} className="border-b border-border last:border-0">
                       <td className="p-3 font-mono text-xs font-medium">{s.invoice_number}</td>
                       <td className="p-3 text-muted-foreground text-xs">
-                        {formatDate(localDay(s.created_at))} · {new Date(s.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatDate(s.created_at)} · {formatTime(s.created_at)}
                       </td>
                       <td className="p-3">{staffNameMap[s.user_id] || 'Unknown'}</td>
                       <td className="p-3"><Badge variant="default">{s.payment_method}</Badge></td>

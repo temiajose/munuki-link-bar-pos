@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Delete, Loader2, AlertCircle, Store } from 'lucide-react';
 import { useAuthStore, type AuthUser } from '@/lib/auth';
 import { useSettingsStore } from '@/lib/settings-store';
+import { offlineLogin, rememberLogin } from '@/lib/offline-login';
 import { DEFAULT_BRANCH } from '@/lib/branches';
 
 export default function PinLoginPage() {
@@ -40,11 +41,12 @@ export default function PinLoginPage() {
         setLoading(true);
         setTimeout(async () => {
           try {
-            const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'pin', pin: newPin }) });
+            const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'pin', pin: newPin }), signal: AbortSignal.timeout(8000) });
+            if (res.status >= 500) throw new Error('server down');
             const data = await res.json();
             if (data?.ok && data.user) {
               const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
-              try { localStorage.setItem('munuki-last-auth', JSON.stringify({ mode:'pin', pin:newPin, user: authUser })); } catch {}
+              void rememberLogin(newPin, authUser);
               login(authUser, branch);
               const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
               router.push(roleHome[authUser.role] || '/dashboard');
@@ -55,11 +57,11 @@ export default function PinLoginPage() {
             }
           } catch {
             try {
-              const cached = JSON.parse(localStorage.getItem('munuki-last-auth') || 'null');
-              if (cached?.mode === 'pin' && cached?.pin === newPin && cached?.user) {
-                login(cached.user, branch);
+              const known = await offlineLogin(newPin);
+              if (known) {
+                login(known, branch);
                 const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
-                router.push(roleHome[cached.user.role] || '/dashboard');
+                router.push(roleHome[known.role] || '/dashboard');
                 setLoading(false);
                 return;
               }

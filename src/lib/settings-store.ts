@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { createIdbStorage } from '@/lib/idb-storage';
+import { shopNow } from '@/lib/clock';
 import { logSettingsChange } from '@/lib/audit';
-import { upsertOn } from '@/lib/server-write';
+import { isUnreachableWrite, upsertOn } from '@/lib/server-write';
 
 export interface RoleConfig {
   id: string;
@@ -79,16 +80,24 @@ export function settingsValue(s: StoreSettings): Record<string, unknown> {
 }
 
 /**
- * Online-first: a settings change is stored in Supabase before it is applied
- * locally, so a refused write never leaves this device ahead of the server.
+ * A refused change is not applied here either. One that could not be sent is,
+ * and goes up when the internet is back.
  */
 async function saveSettingsToServer(next: StoreSettings): Promise<void> {
+  try {
   await upsertOn('settings', {
     key: SETTINGS_KEY,
     value: settingsValue(next),
     updated_at: new Date(next.updatedAt).toISOString(),
   }, 'key');
+  } catch (e) {
+    // Kept here and sent by the background sync, which sees it is newer.
+    if (!isUnreachableWrite(e)) throw e;
+  }
 }
+
+/** Always later than the last one, even if that was saved by a till whose clock ran ahead. */
+const nextVersion = (previous: number) => Math.max(shopNow().getTime(), (previous || 0) + 1);
 
 const defaultCategories = [
   'beer',
@@ -159,7 +168,7 @@ export const useSettingsStore = create<SettingsStore>()(
         const changed = Object.fromEntries(
           Object.entries(settings).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify((state as unknown as Record<string, unknown>)[k]))
         );
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, ...settings, updatedAt });
         if (Object.keys(changed).length > 0) {
           const oldSnapshot = Object.fromEntries(Object.keys(changed).map((k) => [k, (state as unknown as Record<string, unknown>)[k]]));
@@ -169,14 +178,14 @@ export const useSettingsStore = create<SettingsStore>()(
       },
       setLogo: async (base64) => {
         const state = get();
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, logoBase64: base64, updatedAt });
         logSettingsChange({ logoBase64: state.logoBase64 }, { logoBase64: base64 });
         set({ logoBase64: base64, updatedAt });
       },
       clearLogo: async () => {
         const state = get();
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, logoBase64: null, updatedAt });
         logSettingsChange({ logoBase64: state.logoBase64 }, { logoBase64: null });
         set({ logoBase64: null, updatedAt });
@@ -186,14 +195,14 @@ export const useSettingsStore = create<SettingsStore>()(
         const slug = name.toLowerCase().trim();
         if (!slug || state.categories.includes(slug)) return;
         const categories = [...state.categories, slug];
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, categories, updatedAt });
         set({ categories, updatedAt });
       },
       removeCategory: async (name) => {
         const state = get();
         const categories = state.categories.filter((c) => c !== name);
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, categories, updatedAt });
         set({ categories, updatedAt });
       },
@@ -201,7 +210,7 @@ export const useSettingsStore = create<SettingsStore>()(
         const state = get();
         if (state.roles.some((r) => r.id === role.id)) return;
         const roles = [...state.roles, role];
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, roles, updatedAt });
         logSettingsChange({ roles: state.roles }, { roles });
         set({ roles, updatedAt });
@@ -209,7 +218,7 @@ export const useSettingsStore = create<SettingsStore>()(
       updateRole: async (id, patch) => {
         const state = get();
         const roles = state.roles.map((r) => (r.id === id ? { ...r, ...patch } : r));
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, roles, updatedAt });
         logSettingsChange({ roles: state.roles }, { roles });
         set({ roles, updatedAt });
@@ -217,7 +226,7 @@ export const useSettingsStore = create<SettingsStore>()(
       removeRole: async (id) => {
         const state = get();
         const roles = state.roles.filter((r) => r.id !== id);
-        const updatedAt = Date.now();
+        const updatedAt = nextVersion(state.updatedAt);
         await saveSettingsToServer({ ...state, roles, updatedAt });
         logSettingsChange({ roles: state.roles }, { roles });
         set({ roles, updatedAt });

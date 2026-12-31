@@ -1,16 +1,56 @@
-import { neon } from '@neondatabase/serverless';
+import { neon, types } from '@neondatabase/serverless';
 
-let _sql: ReturnType<typeof neon> | null = null;
+type Parser = (value: string) => unknown;
 
-export function getSql() {
+/**
+ * Dates stay as `YYYY-MM-DD` text. The default parser turns them into a
+ * midnight timestamp, which never equals the day keys the app compares, so
+ * expenses vanished from "today" and from the daily close. NUMERIC arrives as
+ * text by default and would be concatenated rather than added.
+ */
+const parsers = {
+  getTypeParser(id: number, format?: 'text' | 'binary'): Parser {
+    if (id === 1082) return (v) => v;
+    if (id === 1700) return (v) => Number(v);
+    return types.getTypeParser(id, format as never) as Parser;
+  },
+};
+
+export type Row = Record<string, unknown>;
+
+/** The two calls this app makes. The driver's own generic types overflow the compiler. */
+export interface Sql {
+  query(text: string, params?: unknown[]): Promise<Row[]>;
+  /** Runs queries made with `query` all together, or not at all. */
+  transaction(queries: Promise<Row[]>[]): Promise<Row[][]>;
+}
+
+let _sql: Sql | null = null;
+
+function connect(url: string): Sql {
+  const sql = neon(url) as unknown as {
+    query(text: string, params: unknown[], options: { types: typeof parsers }): Promise<Row[]>;
+    transaction(queries: Promise<Row[]>[]): Promise<Row[][]>;
+  };
+  return {
+    // The driver only honours parsers given with each query.
+    query: (text, params = []) => sql.query(text, params, { types: parsers }),
+    transaction: (queries) => sql.transaction(queries),
+  };
+}
+
+export function getSql(): Sql {
   if (_sql) return _sql;
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  _sql = neon(url);
+  _sql = connect(url);
   return _sql;
 }
 
 let initPromise: Promise<void> | null = null;
+
+/** Raise this whenever INIT_STATEMENTS changes. */
+const SCHEMA_VERSION = 2;
 
 const INIT_STATEMENTS: string[] = [
   `CREATE EXTENSION IF NOT EXISTS pgcrypto`,
@@ -126,6 +166,38 @@ const INIT_STATEMENTS: string[] = [
     counted_cash_ssp NUMERIC(12,2) NOT NULL DEFAULT 0, counted_cash_usd NUMERIC(12,2) NOT NULL DEFAULT 0,
     variance_ssp NUMERIC(12,2) NOT NULL DEFAULT 0, variance_usd NUMERIC(12,2) NOT NULL DEFAULT 0,
     variance_note TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), branch TEXT NOT NULL DEFAULT 'munuki')`,
+  // Columns the app has always written but the tables never had: every audit
+  // entry and every daily close was refused because of them.
+  `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS staff_role TEXT, ADD COLUMN IF NOT EXISTS description TEXT,
+    ADD COLUMN IF NOT EXISTS old_values JSONB, ADD COLUMN IF NOT EXISTS new_values JSONB`,
+  `ALTER TABLE daily_closes ADD COLUMN IF NOT EXISTS opened_by TEXT, ADD COLUMN IF NOT EXISTS notes TEXT,
+    ADD COLUMN IF NOT EXISTS credit_repaid_ssp NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS credit_repaid_usd NUMERIC(12,2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS receipt_url TEXT`,
+  `ALTER TABLE sales ADD COLUMN IF NOT EXISTS staff_name TEXT, ADD COLUMN IF NOT EXISTS customer_name TEXT,
+    ADD COLUMN IF NOT EXISTS settle_id TEXT, ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`,
+  // The name is stored on the line, so a receipt reads the same after the
+  // product is renamed or deleted.
+  `ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS product_name TEXT, ADD COLUMN IF NOT EXISTS variant_label TEXT`,
+  `ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS product_name TEXT`,
+  `ALTER TABLE purchases ADD COLUMN IF NOT EXISTS paid_from_till BOOLEAN NOT NULL DEFAULT false`,
+  `CREATE TABLE IF NOT EXISTS stock_movements (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(), product_id UUID NOT NULL, variant_id TEXT,
+    change INTEGER NOT NULL, reason TEXT NOT NULL, reference TEXT, staff_name TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), branch TEXT NOT NULL DEFAULT 'munuki')`,
+  `CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS credit_payments (
+    id UUID PRIMARY KEY, sale_id UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+    amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), currency TEXT NOT NULL,
+    payment_method TEXT NOT NULL DEFAULT 'cash', staff_name TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), branch TEXT NOT NULL DEFAULT 'munuki')`,
+  `CREATE INDEX IF NOT EXISTS idx_credit_payments_sale ON credit_payments(sale_id)`,
+  `CREATE TABLE IF NOT EXISTS login_attempts (
+    id BIGSERIAL PRIMARY KEY, ip TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS idx_login_attempts_ip ON login_attempts(ip, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)`,
+  `CREATE TABLE IF NOT EXISTS schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_products_branch ON products(branch)`,
   `CREATE INDEX IF NOT EXISTS idx_sales_branch_created ON sales(branch, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_branch_date ON expenses(branch, date DESC)`,
@@ -137,9 +209,17 @@ export async function ensureSchema() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     const sql = getSql();
+    // Forty statements on every cold start made the first sign-in crawl, so a
+    // database already at this version skips them.
+    const at = await sql.query(`SELECT version FROM schema_version WHERE id = 1`).catch((): Row[] => []) as unknown as { version: number }[];
+    if (at[0]?.version === SCHEMA_VERSION) return;
     for (const stmt of INIT_STATEMENTS) {
       await sql.query(stmt);
     }
+    await sql.query(
+      `INSERT INTO schema_version (id, version) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version`,
+      [SCHEMA_VERSION],
+    );
   })().catch((e) => {
     initPromise = null;
     throw e;

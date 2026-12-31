@@ -6,12 +6,15 @@ import { AppShell } from '@/components/layout/app-shell';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useSettingsStore } from '@/lib/settings-store';
+import { useSettingsStore, type StoreSettings } from '@/lib/settings-store';
 import { SyncNowButton } from '@/components/sync-now-button';
 import { useAuthStore } from '@/lib/auth';
 import { Settings, Store, Bell, Shield, Upload, X, Image, User, Save, DollarSign, Tag, Plus, Download, Info, Landmark } from 'lucide-react';
-import { getAllProducts, getAllSales, getAllExpenses, getAllPurchases, getAllStaff } from '@/lib/offline-db';
-import { getAdminCredentials, setAdminCredentials } from '@/lib/auth-db';
+import { getAllProducts, getAllSales, getAllSaleItems, getAllExpenses, getAllPurchases, getAllStaff } from '@/lib/offline-db';
+import { getStaffAccess, setStaffAccess } from '@/lib/auth-db';
+import { downloadExcel } from '@/lib/excel';
+import { clockErrorMinutes, shopDay } from '@/lib/clock';
+import { todayKey } from '@/lib/report-range';
 
 const categoryLabels: Record<string, string> = {
   hand_bags: 'Hand Bags', jewellery: 'Jewelry', clothes: 'Clothes', shoes: 'Shoes',
@@ -40,13 +43,15 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [ownPin, setOwnPin] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [adminSaved, setAdminSaved] = useState(false);
 
   useEffect(() => {
-    getAdminCredentials().then((creds) => {
-      setAdminUsername(creds?.username || '');
+    void getStaffAccess().then((rows) => {
+      setAdminUsername(rows.find((r) => r.staff_id === user?.staff_id)?.username || '');
     });
-  }, []);
+  }, [user?.staff_id]);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -88,79 +93,60 @@ export default function SettingsPage() {
     reader.readAsDataURL(file);
   };
 
+  const save = async (values: Partial<StoreSettings>) => {
+    setSaveError(null);
+    try {
+      await settings.updateSettings(values);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : 'The settings could not be saved.');
+    }
+  };
   const handleSave = () => {
-    settings.updateSettings({
+    if (!(exchangeRate > 0)) { setSaveError('The exchange rate must be more than zero.'); return; }
+    void save({
       storeName, legalName, address, phone, secondaryPhone, email, licenseNumber, tagline,
       bankName, bankAccountName, bankAccountNumber, whatsappNumber,
       exchangeRate,
     });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
   };
-
-  const handleSaveBank = () => {
-    settings.updateSettings({ bankName, bankAccountName, bankAccountNumber, whatsappNumber });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
-  const exportFileRef = useRef<HTMLInputElement>(null);
+  const handleSaveBank = () => void save({ bankName, bankAccountName, bankAccountNumber, whatsappNumber });
 
   const handleSaveAdminCredentials = async () => {
-    const ok = await setAdminCredentials(adminUsername, adminPassword);
-    if (ok) {
-      setAdminPassword('');
-      setAdminSaved(true);
-      setTimeout(() => setAdminSaved(false), 2000);
-    } else {
-      alert('Could not save credentials. Make sure the username is not empty.');
-    }
+    const problem = await setStaffAccess({ username: adminUsername, password: adminPassword || undefined });
+    setSaveError(problem);
+    if (problem) return;
+    setAdminPassword('');
+    setAdminSaved(true);
+    setTimeout(() => setAdminSaved(false), 2000);
+  };
+
+  const handleSavePin = async () => {
+    const problem = await setStaffAccess({ pin: ownPin });
+    setSaveError(problem);
+    if (problem) return;
+    setOwnPin('');
+    if (user) useAuthStore.setState({ user: { ...user, must_change_pin: false } });
+    setAdminSaved(true);
+    setTimeout(() => setAdminSaved(false), 2000);
   };
 
   const handleExportAll = async () => {
-    const XLSX = await import('xlsx');
-    const [products, sales, expenses, purchases, staff] = await Promise.all([
-      getAllProducts('all'), getAllSales('all'), getAllExpenses('all'), getAllPurchases('all'), getAllStaff('all'),
+    const [products, sales, items, expenses, purchases, staff] = await Promise.all([
+      getAllProducts(), getAllSales(), getAllSaleItems(), getAllExpenses(), getAllPurchases(), getAllStaff(),
     ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(products.map(p => ({
-      Name: p.name, 'SKU': p.sku, 'Product Code': p.product_code, Category: p.category, Stock: p.quantity_in_stock,
-      'Unit Price': p.unit_price, 'Cost Price': p.cost_price, Currency: p.currency,
-      Manufacturer: p.manufacturer,
-    }))), 'Inventory');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sales.map(s => ({
-      Invoice: s.invoice_number, Date: s.created_at.slice(0,10), Total: s.total,
-      Currency: s.currency, Payment: s.payment_method, Status: s.status,
-    }))), 'Sales');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expenses.map(e => ({
-      Date: e.date, Category: e.category, Description: e.description,
-      Amount: e.amount, Currency: e.currency,
-    }))), 'Expenses');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purchases.map(p => ({
-      Invoice: p.invoice_number, Date: p.created_at.slice(0,10), Total: p.total,
-      Currency: p.currency, Status: p.status,
-    }))), 'Purchases');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(staff.map(s => ({
-      Name: `${s.first_name} ${s.last_name}`, Role: s.role, Phone: s.phone,
-      Email: s.email, Salary: s.salary, Status: s.is_active ? 'Active' : 'Inactive',
-    }))), 'Staff');
-    const settingsData = { storeName: settings.storeName, address: settings.address, phone: settings.phone, email: settings.email, licenseNumber: settings.licenseNumber, exchangeRate: settings.exchangeRate, categories: settings.categories };
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([settingsData]), 'Settings');
-    XLSX.writeFile(wb, `munuki-link-bar-pos-backup-${new Date().toISOString().slice(0,10)}.xlsx`);
-  };
-
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const data = await file.arrayBuffer();
-      const XLSX = await import('xlsx');
-      const workbook = XLSX.read(data);
-      alert(`Imported workbook with sheets: ${workbook.SheetNames.join(', ')}\n\nFull import support coming soon. For now, use Inventory Import on the Inventory page.`);
-    } catch {
-      alert('Failed to read file');
-    }
-    if (exportFileRef.current) exportFileRef.current.value = '';
+    const invoice = new Map(sales.map(s => [s.id, s]));
+    const names = new Map(products.map(p => [p.id, p.name]));
+    const day = (iso: string) => shopDay(new Date(iso));
+    await downloadExcel(`munuki-backup-${todayKey()}.xlsx`, [
+      { name: 'Inventory', title: 'Inventory', rows: products.map(p => ({ Name: p.name, SKU: p.sku, Category: p.category, Stock: p.quantity_in_stock, 'Selling price': p.unit_price, 'Cost price': p.cost_price, Currency: p.currency })) },
+      { name: 'Sales', title: 'Sales', rows: sales.map(s => ({ Invoice: s.invoice_number, Date: day(s.created_at), Table: s.table_name, Total: s.total, Currency: s.currency, Payment: s.payment_method, Customer: s.customer_name, Status: s.status, Staff: s.staff_name })) },
+      { name: 'Sale items', title: 'Sale items', rows: items.map(i => ({ Invoice: invoice.get(i.sale_id)?.invoice_number, Item: i.product_name || names.get(i.product_id) || 'Unknown', Quantity: i.quantity, Price: i.unit_price, Amount: i.total, Currency: invoice.get(i.sale_id)?.currency })) },
+      { name: 'Expenses', title: 'Expenses', rows: expenses.map(e => ({ Date: e.date, Category: e.category, Description: e.description, Amount: e.amount, Currency: e.currency })) },
+      { name: 'Stock bought', title: 'Stock bought', rows: purchases.map(p => ({ Reference: p.invoice_number, Date: day(p.created_at), Supplier: p.notes, Total: p.total, Currency: p.currency })) },
+      { name: 'Staff', title: 'Staff', rows: staff.map(s => ({ Name: `${s.first_name} ${s.last_name}`, Role: s.role, Phone: s.phone, Salary: s.salary, Status: s.is_active ? 'Active' : 'Inactive' })) },
+    ]);
   };
 
   return (
@@ -187,6 +173,7 @@ export default function SettingsPage() {
           </div>
         </div>
 
+        {saveError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{saveError}</p>}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Logo Upload */}
           <Card className="lg:col-span-1">
@@ -462,41 +449,28 @@ export default function SettingsPage() {
                   </p>
                   <div className="mt-3 flex gap-2">
                     <Button variant="outline" size="sm" onClick={handleExportAll}><Download className="w-4 h-4 mr-1" /> Export Data</Button>
-                    <Button variant="outline" size="sm" onClick={() => exportFileRef.current?.click()}><Upload className="w-4 h-4 mr-1" /> Import Data</Button>
-                    <input ref={exportFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImportFile} />
                   </div>
                 </div>
-                <div className="flex items-center justify-between p-3 rounded-lg border border-border">
-                  <div>
-                    <p className="text-sm font-medium">Auto-sync</p>
-                    <p className="text-xs text-muted-foreground">Sync data when online</p>
-                  </div>
-                  <div className="w-10 h-6 bg-primary rounded-full relative cursor-pointer">
-                    <div className="w-5 h-5 bg-white rounded-full absolute right-0.5 top-0.5 shadow" />
-                  </div>
-                </div>
-                <div className="flex items-center justify-between p-3 rounded-lg border border-border">
-                  <div>
-                    <p className="text-sm font-medium">Backup reminders</p>
-                    <p className="text-xs text-muted-foreground">Remind to backup data weekly</p>
-                  </div>
-                  <div className="w-10 h-6 bg-primary rounded-full relative cursor-pointer">
-                    <div className="w-5 h-5 bg-white rounded-full absolute right-0.5 top-0.5 shadow" />
-                  </div>
+                <div className="p-3 rounded-lg border border-border">
+                  <p className="text-sm font-medium">This device&apos;s clock</p>
+                  <p className="text-xs text-muted-foreground">
+                    {Math.abs(clockErrorMinutes()) < 2 ? 'Correct.'
+                      : `Wrong by ${Math.floor(Math.abs(clockErrorMinutes()) / 60)} h ${Math.abs(clockErrorMinutes()) % 60} min. Sales are dated with the server's time instead, but set the clock in the device's settings.`}
+                  </p>
                 </div>
 
                 {isAdmin && (
                   <div className="p-4 rounded-lg border border-border space-y-3">
                     <p className="text-sm font-medium">Admin login credentials</p>
                     <p className="text-xs text-muted-foreground">
-                      Used to sign in with &quot;Username &amp; Password&quot; on the login screen. Stored only on this device.
+                      For &quot;Username &amp; Password&quot; on the login screen. At least 8 characters.
                     </p>
                     <div>
                       <label className="block text-xs mb-1">Username</label>
                       <Input
                         value={adminUsername}
                         onChange={(e) => setAdminUsername(e.target.value)}
-                        placeholder="munuki-link-bar"
+                        placeholder="Choose a username"
                       />
                     </div>
                     <div>
@@ -507,6 +481,13 @@ export default function SettingsPage() {
                         onChange={(e) => setAdminPassword(e.target.value)}
                         placeholder="Leave blank to keep current password"
                       />
+                    </div>
+                    <div>
+                      <label htmlFor="own-pin" className="block text-xs mb-1">New PIN for you (4 digits)</label>
+                      <div className="flex gap-2">
+                        <Input id="own-pin" type="password" inputMode="numeric" maxLength={4} value={ownPin} onChange={(e) => setOwnPin(e.target.value.replace(/\D/g, ''))} placeholder="Leave blank to keep" />
+                        <Button size="sm" variant="outline" disabled={ownPin.length !== 4} onClick={handleSavePin}>Change PIN</Button>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <Button size="sm" onClick={handleSaveAdminCredentials}>
@@ -541,7 +522,7 @@ export default function SettingsPage() {
               <div className="flex-1 text-center sm:text-left">
                 <p className="text-lg font-bold">{settings.storeName || 'Munuki link Bar'} — Management System</p>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Online wholesale management system for inventory, sales, purchases, expenses and HR.
+                  Bar management: tables and tabs, stock, credit, expenses, staff and daily close.
                 </p>
               </div>
               <div className="px-6 py-4 rounded-xl bg-muted/50 border border-border text-center">

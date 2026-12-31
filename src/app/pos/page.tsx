@@ -6,35 +6,27 @@ import { AuthGuard } from '@/components/auth-guard';
 import { useAuthStore, staffIdFromSession } from '@/lib/auth';
 import { normalizeBranch } from '@/lib/branches';
 import { useSettingsStore } from '@/lib/settings-store';
-import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
 import { SyncNowButton } from '@/components/sync-now-button';
 import {
   getAllProducts,
   getAllExpenses,
-  addSale,
   addExpense,
   deleteExpense,
-  decrementStockForSaleItems,
   getOpenTabs,
-  addItemsToSale,
-  closeSale,
   getSaleItemsBySale,
-  updateSale,
+  saveSale,
+  saleAction,
+  type SaleLine,
+  type Settlement,
 } from '@/lib/offline-db';
-import { seedLocalData } from '@/lib/seed-data';
-import { formatCurrency, formatCurrencyPair, convertCurrency, type Currency } from '@/lib/utils';
-import {
-  RECEIPT_BRAND, RECEIPT_CUT_FEED, RECEIPT_PRINT_CSS, RECEIPT_TOP_LEAD,
-  printWindowWithImages, receiptStoreLine,
-} from '@/lib/utils';
-import {
-  escPosSupported, preparePaperCut, sendPaperCutWithRetry, sendTopFeed,
-  readAutoCutPreference, writeAutoCutPreference,
-} from '@/lib/escpos';
+import { formatCurrency, formatCurrencyPair, convertCurrency, generateId, type Currency } from '@/lib/utils';
+import { escPosSupported, preparePaperCut, readAutoCutPreference, writeAutoCutPreference } from '@/lib/escpos';
+import { lineName, printReceipt, receiptHtml, type ReceiptInput } from '@/lib/receipt';
+import { formatTime, shopNow } from '@/lib/clock';
+import { SyncStatus } from '@/components/sync-status';
 import { variantLabel } from '@/lib/variants';
 import { todayKey } from '@/lib/report-range';
-import { paymentInstructionsText, hasBankDetails, formatTransferAmount } from '@/lib/payment-instructions';
 import type { Product, ProductVariant, Sale, SaleItem, Expense } from '@/types/database';
 import {
   Search, ShoppingCart, Plus, Minus, Trash2, X,
@@ -86,7 +78,6 @@ export default function POSPage() {
   const branch = normalizeBranch(activeBranch);
   const router = useRouter();
   const settings = useSettingsStore();
-  const { refreshCount } = useSync();
   const [products, setProducts] = useState<Product[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [search, setSearch] = useState('');
@@ -97,7 +88,8 @@ export default function POSPage() {
   const [showPayment, setShowPayment] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
-  const [completedSale, setCompletedSale] = useState<{ sale: Sale; items: CartItem[] } | null>(null);
+  const [completedSale, setCompletedSale] = useState<{ sale: Sale; items: SaleItem[]; queued: boolean } | null>(null);
+  const [customerName, setCustomerName] = useState('');
   const [processing, setProcessing] = useState(false);
   const [variantPicker, setVariantPicker] = useState<Product | null>(null);
   const [posTab, setPosTab] = useState<'tables' | 'products' | 'expenses'>('tables');
@@ -112,7 +104,6 @@ export default function POSPage() {
   const [cutNote, setCutNote] = useState('');
   const autoCutRef = useRef(autoCut);
   const searchRef = useRef<HTMLInputElement>(null);
-  const receiptRef = useRef<HTMLDivElement>(null);
 
   const toggleAutoCut = async (next: boolean) => {
     autoCutRef.current = next;
@@ -136,7 +127,6 @@ export default function POSPage() {
   };
 
   const loadProducts = useCallback(async () => {
-    await seedLocalData();
     const data = await getAllProducts(branch);
     setProducts(data.filter(p => p.is_active));
   }, [branch]);
@@ -149,7 +139,9 @@ export default function POSPage() {
 
   const loadOpenTabs = useCallback(async () => {
     const tabs = await getOpenTabs(branch);
-    setOpenTabs(tabs as any);
+    setOpenTabs(tabs);
+    // Kept on this device so a tab can still be itemised if the internet drops.
+    if (navigator.onLine) for (const t of tabs) void getSaleItemsBySale(t.id);
   }, [branch]);
 
   useEffect(() => {
@@ -235,7 +227,13 @@ export default function POSPage() {
     }, 0);
   }, [cart, currency, settings.exchangeRate]);
 
-  const existingTabTotal = activeTabSale ? Number((activeTabSale as any).total || 0) : 0;
+  // Tabs are priced in SSP. Paying one in dollars converts each line, exactly as
+  // the server does; the SSP figure used to be shown with a dollar sign.
+  const tabCurrency: Currency = activeTabSale?.currency ?? 'SSP';
+  const existingTabTotal = !activeTabSale ? 0
+    : tabCurrency === currency || activeTabItems.length === 0
+      ? convertCurrency(Number(activeTabSale.total), tabCurrency, currency, settings.exchangeRate)
+      : activeTabItems.reduce((sum, i) => sum + convertCurrency(i.unit_price, tabCurrency, currency, settings.exchangeRate) * i.quantity, 0);
   const amountDue = subtotal + existingTabTotal;
   const itemCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
 
@@ -246,212 +244,112 @@ export default function POSPage() {
   const paidAmount = Number(amountPaid);
   const hasTender = paymentMethod === 'cash' && amountPaid.trim() !== '' && !Number.isNaN(paidAmount);
   const changeDue = hasTender ? Math.round((paidAmount - amountDue) * 100) / 100 : 0;
-  const cashShort = paymentMethod === 'cash' && (!hasTender || paidAmount < subtotal);
+  const cashShort = paymentMethod === 'cash' && (!hasTender || paidAmount < amountDue);
+
+  const cartLines = (to: Currency): SaleLine[] => cart.map((item) => ({
+    id: generateId(),
+    product_id: item.product.id,
+    variant_id: item.variant?.id ?? null,
+    product_name: item.product.name,
+    variant_label: item.variant ? variantLabel(item.variant) || null : null,
+    quantity: item.quantity,
+    unit_price: cartItemConvertedPrice(item, to, settings.exchangeRate),
+  }));
+
+  const newSale = (prefix: string, in_: Currency): Sale => ({
+    id: generateId(),
+    branch,
+    invoice_number: `${prefix}-${shopNow().getTime().toString(36).toUpperCase()}`,
+    customer_id: null,
+    user_id: staffId || '',
+    staff_name: user ? `${user.first_name} ${user.last_name}`.trim() : null,
+    subtotal: 0,
+    discount: 0,
+    tax: 0,
+    total: 0,
+    currency: in_,
+    payment_method: 'cash',
+    status: 'open',
+    notes: null,
+    created_at: shopNow().toISOString(),
+    table_name: selectedTable,
+  });
 
   const handlePay = async () => {
-    if ((cart.length === 0 && !activeTabSale) || processing) return;
-    if (activeTabSale && user?.role !== 'owner') {
-      const creator = String((activeTabSale as any).user_id || '');
-      if (creator && creator !== staffId) {
-        alert('Only the waiter/waitress who opened this tab (or the owner) can close it.');
-        return;
-      }
+    if ((cart.length === 0 && !activeTabSale) || processing || cashShort) return;
+    if (activeTabSale && user?.role !== 'owner' && activeTabSale.user_id && activeTabSale.user_id !== staffId) {
+      alert('Only the waiter/waitress who opened this tab (or the owner) can close it.');
+      return;
     }
-    const cashShortNow = paymentMethod === 'cash' && (!amountPaid || Number(amountPaid) < (amountDue || 0));
-    if (cashShortNow) return;
+    if (paymentMethod === 'credit' && !customerName.trim()) return;
     setProcessing(true);
-
     try {
-      const invoiceNumber = activeTabSale?.invoice_number || `POS-${Date.now().toString(36).toUpperCase()}`;
-      const newItems = cart.map(item => {
-        const convertedPrice = cartItemConvertedPrice(item, currency, settings.exchangeRate);
-        return {
-          product_id: item.product.id,
-          variant_id: item.variant?.id ?? null,
-          quantity: item.quantity,
-          unit_price: convertedPrice,
-          discount: 0,
-          total: convertedPrice * item.quantity,
-        };
-      });
-      const newItemsTotal = newItems.reduce((sum, i) => sum + Number(i.total || 0), 0);
-      const existingTotal = Number((activeTabSale as any)?.total || 0);
-      const finalTotal = activeTabSale ? existingTotal + newItemsTotal : subtotal;
-
-      let sale: any;
-      if (activeTabSale) {
-        if (newItems.length > 0) {
-          await addItemsToSale(activeTabSale.id, newItems as any, branch);
-        }
-        await updateSale(activeTabSale.id, {
-          subtotal: finalTotal,
-          total: finalTotal,
-          currency,
-          payment_method: paymentMethod,
-          status: 'completed' as any,
-          amount_paid: hasTender ? paidAmount : null,
-          change_due: hasTender ? changeDue : null,
-          table_name: selectedTable || (activeTabSale as any).table_name || null,
-        } as any);
-        sale = { ...activeTabSale, invoice_number: invoiceNumber, total: finalTotal, subtotal: finalTotal, currency, payment_method: paymentMethod, status: 'completed' };
-      } else {
-        sale = await addSale({
-          invoice_number: invoiceNumber,
-          customer_id: null,
-          user_id: staffId || '',
-          subtotal,
-          discount: 0,
-          tax: 0,
-          total: subtotal,
-          currency,
-          payment_method: paymentMethod,
-          status: 'completed',
-          notes: null,
-          amount_paid: hasTender ? paidAmount : null,
-          change_due: hasTender ? changeDue : null,
-          branch,
-          table_name: selectedTable || null,
-        } as any, newItems);
-      }
-
-      try {
-        const stockItems = cart.map(item => ({ product_id: item.product.id, variant_id: item.variant?.id ?? null, quantity: item.quantity }));
-        if (stockItems.length > 0) await decrementStockForSaleItems(stockItems);
-      } catch (stockError) {
-        console.error('Stock update failed after the sale was saved', stockError);
-      }
-
-      await refreshCount();
-      await loadOpenTabs();
-      const existingItems = (activeTabItems || []).map((si: any) => {
-        const product = products.find(p => p.id === si.product_id) || { id: si.product_id, name: 'Item', unit_price: Number(si.unit_price || 0), currency: (sale as any).currency || 'SSP' } as any;
-        return { product: { ...product, unit_price: Number(si.unit_price || product.unit_price || 0), currency: (sale as any).currency || product.currency || 'SSP' }, variant: null, quantity: Number(si.quantity || 0) } as any;
-      });
-      setCompletedSale({ sale: { ...sale, created_at: new Date().toISOString() }, items: [...existingItems, ...cart] });
+      const settle: Settlement = {
+        id: generateId(),
+        payment_method: paymentMethod,
+        currency,
+        exchange_rate: settings.exchangeRate,
+        amount_paid: hasTender ? paidAmount : null,
+        customer_name: paymentMethod === 'credit' ? customerName.trim() : null,
+        paid_at: shopNow().toISOString(),
+      };
+      const saved = activeTabSale
+        ? await saveSale(activeTabSale, cartLines(tabCurrency), settle)
+        : await saveSale(newSale('POS', currency), cartLines(currency), settle);
+      setCompletedSale(saved);
       setCart([]);
       setActiveTabSale(null);
       setActiveTabItems([]);
+      setSelectedTable(null);
       setAmountPaid('');
+      setCustomerName('');
+      setPaymentMethod('cash');
+      setCurrency('SSP');
       setShowPayment(false);
+      setCartOpen(false);
       setShowReceipt(true);
+      void loadOpenTabs();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not save the sale.';
-      alert(`Could not confirm sale: ${message}`);
+      // Refused, so nothing was saved: the cart stays for a second try.
+      alert(err instanceof Error ? err.message : 'The sale could not be saved. Try again.');
+      void loadOpenTabs();
     } finally {
       setProcessing(false);
     }
   };
 
-  const printReceipt = async () => {
-    if (!completedSale) return;
-    const addr = settings.address || 'Munuki Suk Libya, Juba, South Sudan';
-    const phone = settings.phone || '';
-    const secondaryPhone = settings.secondaryPhone || '';
-    const license = settings.licenseNumber || '';
-    const dateStr = new Date(completedSale.sale.created_at).toLocaleDateString('en-SS');
-    const timeStr = new Date(completedSale.sale.created_at).toLocaleTimeString('en-SS');
-    const attendantName = user ? `${user.first_name} ${user.last_name}` : '';
-    const W = 48;
-    const hr = '─'.repeat(W);
+  const receiptInput = (sale: Sale, items: SaleItem[], kind: ReceiptInput['kind'] = 'receipt'): ReceiptInput => ({
+    sale, items, settings, kind, productName: (id) => products.find((p) => p.id === id)?.name,
+  });
 
-    const pad = (s: string, w: number) => s.length >= w ? s.slice(0, w) : s + ' '.repeat(w - s.length);
-    const padR = (s: string, w: number) => s.length >= w ? s.slice(0, w) : ' '.repeat(w - s.length) + s;
-    const center = (s: string, w: number) => {
-      const space = w - s.length;
-      if (space <= 0) return s.slice(0, w);
-      const left = Math.floor(space / 2);
-      return ' '.repeat(left) + s + ' '.repeat(space - left);
-    };
-    const line = (label: string, value: string) => pad(label, W - value.length) + value;
-    const num = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
-    // Long header lines wrap to the receipt width and stay centred.
-    const centerBlock = (s: string) => {
-      const lines: string[] = [];
-      for (const word of s.split(/\s+/).filter(Boolean)) {
-        const last = lines[lines.length - 1];
-        if (last === undefined) lines.push(word);
-        else if (last.length + 1 + word.length <= W) lines[lines.length - 1] = `${last} ${word}`;
-        else lines.push(word);
-      }
-      return lines.map(l => center(l, W)).join('\n');
-    };
+  const print = async (input: ReceiptInput) => {
+    const problem = await printReceipt(input, autoCutRef.current);
+    if (problem) alert(problem);
+  };
 
-    let receipt = '';
-    receipt += center('Munuki Link Bar', W) + '\n';
-    receipt += center('Thank you for coming to Munuki Link Bar', W) + '\n';
-    receipt += centerBlock(addr) + '\n';
-    if (phone) receipt += center(`Tel: ${phone}`, W) + '\n';
-    if (secondaryPhone) receipt += center(`Tel: ${secondaryPhone}`, W) + '\n';
-    if (license) receipt += center(`Lic: ${license}`, W) + '\n';
-    receipt += hr + '\n';
-    receipt += center('SALES RECEIPT', W) + '\n';
-    receipt += hr + '\n';
-    receipt += line('Invoice: ', completedSale.sale.invoice_number) + '\n';
-    receipt += line('Date: ', dateStr) + '\n';
-    receipt += line('Time: ', timeStr) + '\n';
-    receipt += line('Attendant: ', attendantName) + '\n';
-    if ((completedSale.sale as any).table_name) receipt += line('Table: ', String((completedSale.sale as any).table_name)) + '\n';
-    receipt += hr + '\n';
-    receipt += pad('ITEM', 24) + padR('QTY', 4) + padR('PRICE', 10) + padR('AMOUNT', 10) + '\n';
-    receipt += hr + '\n';
-    for (const item of completedSale.items) {
-      const label = item.product.name + (item.variant ? ` / ${variantLabel(item.variant)}` : '');
-      const name = label.length > 24 ? label.slice(0, 21) + '...' : label;
-      const receiptPrice = cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate);
-      const price = num(receiptPrice);
-      const total = num(receiptPrice * item.quantity);
-      receipt += pad(name, 24) + padR(String(item.quantity), 4) + padR(price, 10) + padR(total, 10) + '\n';
+  const removeTabItem = async (item: SaleItem) => {
+    const reason = prompt(`Remove ${item.quantity} × ${lineName(item)} from this tab? Write the reason:`);
+    if (!reason?.trim() || !selectedTable) return;
+    try {
+      await saleAction({ op: 'void_item', item_id: item.id, reason: reason.trim() });
+      await loadTab(selectedTable);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The item could not be removed.');
     }
-    receipt += hr + '\n';
-    receipt += pad(`TOTAL (${completedSale.sale.currency})`, W - 14) + padR(num(completedSale.sale.total), 14) + '\n';
-    receipt += pad('Payment', W - 14) + padR(completedSale.sale.payment_method.toUpperCase(), 14) + '\n';
-    if (completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null) {
-      receipt += pad('Cash Received', W - 14) + padR(num(completedSale.sale.amount_paid), 14) + '\n';
-      receipt += pad('Change', W - 14) + padR(num(completedSale.sale.change_due ?? 0), 14) + '\n';
-    }
-    receipt += hr + '\n';
-    // A transfer sale is only confirmed once the customer sends the bank
-    // receipt back on WhatsApp, so the slip carries the account and the
-    // instructions rather than leaving the cashier to write them out.
-    if (completedSale.sale.payment_method === 'transfer') {
-      receipt += paymentInstructionsText({
-        bankName: settings.bankName,
-        bankAccountName: settings.bankAccountName,
-        bankAccountNumber: settings.bankAccountNumber,
-        whatsappNumber: settings.whatsappNumber,
-        amount: completedSale.sale.total,
-        currency: completedSale.sale.currency,
-        reference: completedSale.sale.invoice_number,
-      }, W);
-    }
-    receipt += hr + '\n';
-    receipt += center('Powered by Cyberville Bar POS', W) + '\n';
+  };
 
-    const printWin = window.open('', '_blank', 'width=280,height=480');
-    if (!printWin) return;
-    printWin.document.write(`<!DOCTYPE html>
-<html><head><title>Receipt</title>
-<style>${RECEIPT_PRINT_CSS}</style></head><body>
-${RECEIPT_TOP_LEAD}
-<pre>${receipt}</pre>
-${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
-</body></html>`);
-    printWin.document.close();
-
-    // The port picker only opens during a user gesture, so it is kicked off
-    // here rather than from the print-done callback below. Once the port is
-    // open, feed the paper in the printer's own units so the header clears the
-    // non-printable top edge, instead of trusting the browser's `margin: 0`.
-    if (autoCutRef.current && await preparePaperCut()) {
-      await sendTopFeed();
+  const moveTab = async () => {
+    if (!activeTabSale) return;
+    const to = prompt(`Move ${selectedTable} to which table?`)?.trim();
+    const table = to && tables.find((t) => t.toLowerCase() === to.toLowerCase() || t.toLowerCase() === `table ${to.toLowerCase()}`);
+    if (!to) return;
+    if (!table) { alert(`There is no table called "${to}".`); return; }
+    try {
+      await saleAction({ op: 'move_table', sale_id: activeTabSale.id, table_name: table });
+      await loadTab(table);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The tab could not be moved.');
     }
-
-    printWindowWithImages(printWin, () => {
-      if (!autoCutRef.current) return;
-      void sendPaperCutWithRetry().then((cut) => {
-        setCutNote(cut ? 'Receipt printed and cut' : 'Receipt printed - cut unavailable');
-      });
-    });
   };
 
   useEffect(() => {
@@ -474,6 +372,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
       alert('Enter a description and a valid amount.');
       return;
     }
+    try {
     await addExpense({ branch, 
       category: (form.querySelector('#pcategory') as HTMLSelectElement).value,
       description,
@@ -483,7 +382,10 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
       user_id: staffId || '',
       receipt_url: null,
     });
-    await refreshCount();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The expense could not be saved.');
+      return;
+    }
     await loadTodayExpenses();
     form.reset();
     (form.querySelector('#pdate') as HTMLInputElement).value = todayKey();
@@ -496,8 +398,11 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
   const handleDeleteExpense = async (id: string, expenseUserId: string) => {
     if (user && user.role !== 'owner' && user.role !== 'manager' && !isOwnExpense(expenseUserId)) return;
     if (!confirm('Delete this expense?')) return;
-    await deleteExpense(id);
-    await refreshCount();
+    try {
+      await deleteExpense(id);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The expense could not be deleted.');
+    }
     await loadTodayExpenses();
   };
 
@@ -564,7 +469,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 <div className="flex-1 min-w-0">
                   <div className="font-medium text-sm truncate">{e.description}</div>
                   <div className="text-xs text-gray-500 capitalize">
-                    {e.category} · {(e.created_at ? new Date(e.created_at) : new Date(`${e.date}T00:00:00`)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {e.category} · {e.created_at ? formatTime(e.created_at) : ''}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
@@ -670,71 +575,72 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
     </div>
   );
 
-  const openTable = async (tableName: string) => {
+  const loadTab = async (tableName: string) => {
     setSelectedTable(tableName);
-    setCart([]);
+    const freshTabs = await getOpenTabs(branch);
+    setOpenTabs(freshTabs);
+    const existing = freshTabs.find((t) => t.table_name === tableName);
+    setActiveTabSale(existing ?? null);
+    setActiveTabItems(existing ? await getSaleItemsBySale(existing.id) : []);
+  };
+
+  const openTable = async (tableName: string) => {
+    // Items picked before choosing a table go onto that table. Items meant for
+    // another table must not, and used to vanish without a word.
+    if (selectedTable && selectedTable !== tableName && cart.length > 0) {
+      if (!confirm(`${itemCount} item(s) for ${selectedTable} are not saved yet. Leave them out?`)) return;
+      setCart([]);
+    }
     setSearch('');
     setCategory('all');
-    const freshTabs = await getOpenTabs(branch);
-    setOpenTabs(freshTabs as any);
-    const existing = (freshTabs as any[]).find((t: any) => t.table_name === tableName && t.status === 'open');
-    if (existing) {
-      setActiveTabSale(existing);
-      const items = await getSaleItemsBySale(existing.id);
-      setActiveTabItems(items);
-    } else {
-      setActiveTabSale(null);
-      setActiveTabItems([]);
-    }
+    await loadTab(tableName);
   };
 
   const runTab = async () => {
-    if (cart.length === 0 || !selectedTable) return;
+    if (cart.length === 0 || !selectedTable || processing) return;
     setProcessing(true);
     try {
-      const items = cart.map(item => {
-        const { amount, currency: from } = cartItemPricing(item);
-        const unitPrice = convertCurrency(amount, from, 'SSP', settings.exchangeRate);
-        return {
-          product_id: item.product.id,
-          variant_id: item.variant?.id ?? null,
-          quantity: item.quantity,
-          unit_price: unitPrice,
-          discount: 0,
-          total: unitPrice * item.quantity,
-        };
-      });
-      const total = items.reduce((sum, i) => sum + i.total, 0);
-      if (activeTabSale) {
-        await addItemsToSale(activeTabSale.id, items as any, branch);
-        const newTotal = Number((activeTabSale as any).total || 0) + total;
-        await updateSale(activeTabSale.id, { status: 'open' as any, total: newTotal, subtotal: newTotal, table_name: selectedTable, payment_method: 'credit', currency: 'SSP' } as any);
-      } else {
-        await addSale({
-          invoice_number: `TAB-${Date.now().toString().slice(-6)}`,
-          customer_id: null,
-          user_id: staffId,
-          subtotal: total,
-          discount: 0,
-          tax: 0,
-          total,
-          currency: 'SSP',
-          payment_method: 'credit',
-          status: 'open' as any,
-          notes: `Tab for ${selectedTable}`,
-          amount_paid: 0,
-          change_due: 0,
-          branch,
-          table_name: selectedTable,
-        } as any, items as any);
-      }
+      await saveSale(activeTabSale ?? newSale('TAB', 'SSP'), cartLines(tabCurrency));
       setCart([]);
-      await loadOpenTabs();
-      await openTable(selectedTable);
+      await loadTab(selectedTable);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'The tab could not be saved. Try again.');
+      await loadTab(selectedTable);
     } finally {
       setProcessing(false);
     }
   };
+
+  const canVoid = user?.role === 'owner' || user?.role === 'manager';
+  const tabItemsBlock = activeTabSale && (
+    <div className="border-b border-gray-200 bg-amber-50 px-3 py-2 shrink-0 max-h-[40%] overflow-y-auto">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="text-xs font-bold text-amber-900">On the tab</span>
+        <div className="flex gap-1">
+          <button onClick={() => void moveTab()} className="text-xs font-medium text-amber-900 underline px-2 py-1.5">Move table</button>
+          <button
+            onClick={() => void print(receiptInput(activeTabSale, activeTabItems, 'bill'))}
+            className="flex items-center gap-1 text-xs font-medium rounded-lg bg-white border border-amber-300 text-amber-900 px-2 py-1.5"
+          >
+            <Printer className="w-3.5 h-3.5" /> Print bill
+          </button>
+        </div>
+      </div>
+      {activeTabItems.length === 0 && <p className="text-xs text-amber-900">The items on this tab were not saved, only its total.</p>}
+      {activeTabItems.map((i) => (
+        <div key={i.id} className="flex items-center gap-2 py-1 text-sm text-gray-900">
+          <span className="w-8 shrink-0 tabular-nums">{i.quantity} ×</span>
+          <span className="flex-1 min-w-0 break-words">{i.product_name || products.find((p) => p.id === i.product_id)?.name || 'Item'}</span>
+          <span className="tabular-nums">{formatCurrency(i.total, tabCurrency)}</span>
+          {canVoid && (
+            <button onClick={() => void removeTabItem(i)} className="p-1.5 text-red-600" title="Remove from tab" aria-label={`Remove ${i.product_name || 'item'} from tab`}>
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
 
   const cartFooterBlock = (onPay?: () => void) => (
     <div className="border-t border-gray-200 p-3 shrink-0">
@@ -767,7 +673,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
           disabled={(cart.length === 0 && !activeTabSale) || processing}
           className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          Pay {cart.length > 0 ? formatCurrency(subtotal, currency) : (activeTabSale ? formatCurrency(Number((activeTabSale as any).total || 0), ((activeTabSale as any).currency || 'SSP')) : '')}
+          Pay {amountDue > 0 ? formatCurrency(amountDue, currency) : ''}
         </button>
       </div>
     </div>
@@ -775,7 +681,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
 
   return (
     <AuthGuard>
-      <div className="h-screen flex flex-col bg-gray-50 overflow-hidden">
+      <div className="h-dvh flex flex-col bg-gray-50 overflow-hidden">
         {/* Top Bar */}
         <header className="h-14 bg-primary text-white flex items-center px-4 gap-4 shrink-0">
           <div className="flex items-center gap-2">
@@ -816,6 +722,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
             <span className="hidden sm:inline">Log out</span>
           </button>
         </header>
+        <SyncStatus />
 
         <div className="flex flex-1 overflow-hidden">
           {/* Left: Product Grid / Expenses */}
@@ -876,7 +783,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
                   {tables.map((t) => {
-                    const tab = openTabs.find((x: any) => x.table_name === t && x.status === 'open');
+                    const tab = openTabs.find((x) => x.table_name === t && x.status === 'open');
                     const occupied = !!tab;
                     return (
                       <button
@@ -891,7 +798,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                           </span>
                         </div>
                         <div className={`text-sm font-semibold ${occupied ? 'text-red-800' : 'text-gray-500'}`}>
-                          {occupied ? `Running tab: ${formatCurrency(Number((tab as any).total || 0), ((tab as any).currency || 'SSP'))}` : 'No open tab'}
+                          {occupied ? `Running tab: ${formatCurrency(Number(tab?.total || 0), (tab?.currency || 'SSP'))}` : 'No open tab'}
                         </div>
                       </button>
                     );
@@ -903,7 +810,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
             {selectedTable && (
               <div className="bg-amber-50 border-b border-amber-200 px-3 py-2 flex items-center gap-2 shrink-0">
                 <span className="text-sm font-medium text-amber-900">Table: {selectedTable}</span>
-                {activeTabSale && <span className="text-xs text-amber-700">(running tab {formatCurrency(Number((activeTabSale as any).total || 0), ((activeTabSale as any).currency || 'SSP'))})</span>}
+                {activeTabSale && <span className="text-xs text-amber-700">(running tab {formatCurrency(Number(activeTabSale.total || 0), (activeTabSale.currency || 'SSP'))})</span>}
                 <div className="flex-1" />
                 <button onClick={() => { setSelectedTable(null); setActiveTabSale(null); setActiveTabItems([]); setCart([]); setPosTab('tables'); }} className="text-xs px-2 py-1 rounded bg-white border border-amber-300 text-amber-800">Back to Tables</button>
               </div>
@@ -1028,17 +935,18 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
               )}
             </div>
             {paymentLegend}
+            {tabItemsBlock}
             {cartItemsBlock}
             {cartFooterBlock()}
           </div>
         </div>
 
         {/* Mobile: cart bottom bar */}
-        {cart.length > 0 && (
+        {(cart.length > 0 || activeTabSale) && (
           <div className="lg:hidden border-t border-gray-200 bg-white px-3 pt-2 pb-2 shrink-0" style={{ paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' }}>
             <div className="flex justify-between text-sm mb-1.5">
-              <span className="text-gray-500">{itemCount} item{itemCount !== 1 ? 's' : ''}</span>
-              <span className="font-bold text-primary">{formatCurrency(subtotal, currency)}</span>
+              <span className="text-gray-500">{itemCount} new item{itemCount !== 1 ? 's' : ''}{activeTabSale ? ' + tab' : ''}</span>
+              <span className="font-bold text-primary">{formatCurrency(amountDue, currency)}</span>
             </div>
             <div className="flex gap-2">
               <button
@@ -1077,6 +985,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 </button>
               </div>
               {paymentLegend}
+              {tabItemsBlock}
               {cartItemsBlock}
               {cartFooterBlock(() => setCartOpen(false))}
             </div>
@@ -1209,7 +1118,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                         step="any"
                         value={amountPaid}
                         onChange={e => setAmountPaid(e.target.value)}
-                        placeholder={formatCurrency(subtotal, currency)}
+                        placeholder={formatCurrency(amountDue, currency)}
                         className="flex-1 px-3 py-2.5 rounded-xl border border-gray-300 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none text-lg font-semibold"
                         autoFocus
                       />
@@ -1230,7 +1139,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                         </div>
                         <p className="text-xs text-gray-600 leading-relaxed px-1">
                           Customer paid <span className="font-semibold">{formatCurrency(paidAmount, currency)}</span> for
-                          items totalling <span className="font-semibold">{formatCurrency(subtotal, currency)}</span>,
+                          items totalling <span className="font-semibold">{formatCurrency(amountDue, currency)}</span>,
                           and is given <span className="font-semibold">{formatCurrency(changeDue, currency)}</span> change.
                         </p>
                       </div>
@@ -1242,6 +1151,21 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                         <span>{formatCurrency(Math.abs(changeDue), currency)}</span>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {paymentMethod === 'credit' && (
+                  <div>
+                    <label htmlFor="credit-name" className="text-sm font-medium text-gray-700 mb-2 block">Customer taking credit</label>
+                    <input
+                      id="credit-name"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Full name, and phone if you have it"
+                      className="w-full px-3 py-2.5 rounded-xl border border-gray-300 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                      autoFocus
+                    />
+                    <p className="text-xs text-gray-600 mt-1">This goes into the credit book until it is paid.</p>
                   </div>
                 )}
 
@@ -1267,7 +1191,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 )}
                 <button
                   onClick={handlePay}
-                  disabled={processing || cashShort}
+                  disabled={processing || cashShort || (paymentMethod === 'credit' && !customerName.trim())}
                   className="w-full py-3 rounded-xl bg-green-600 text-white font-bold text-sm hover:bg-green-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
                 >
                   {processing ? (
@@ -1302,108 +1226,21 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
               </div>
 
               <div className="flex-1 overflow-y-auto p-4">
-                {/* Receipt Preview */}
-                <div ref={receiptRef} className="bg-white text-[11px] text-gray-900 px-2 py-1" style={{fontFamily:'ui-monospace, SFMono-Regular, Menlo, monospace'}}>
-                  <div className="text-center pb-3 border-b border-dashed border-gray-400">
-                    <div className="text-[24px] font-extrabold tracking-wide text-gray-900 leading-tight text-center">MUNUKI LINK BAR</div>
-                    <div className="text-[10px] text-gray-600 mt-2 text-center">{settings.address || 'Munuki, Juba, South Sudan'}</div>
-                    {settings.phone && <div className="text-[10px] text-gray-600 text-center">Tel: {settings.phone}</div>}
-                    <div className="text-[10px] text-gray-800 mt-2 font-medium text-center">Thank you for coming to Munuki Link Bar</div>
-                  </div>
-
-                  <div className="py-2 border-b border-dashed border-gray-400">
-                    <div className="text-center font-bold tracking-[0.2em] text-[11px] text-gray-800 mb-2">SALES RECEIPT</div>
-                    <div className="grid grid-cols-[88px_1fr] gap-y-1">
-                      <span className="text-gray-500">Invoice</span><span className="text-right font-medium">{completedSale.sale.invoice_number}</span>
-                      <span className="text-gray-500">Date</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleDateString('en-GB')}</span>
-                      <span className="text-gray-500">Time</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                      <span className="text-gray-500">Cashier</span><span className="text-right">{user?.first_name} {user?.last_name}</span>
-                      {(completedSale.sale as any).table_name && <><span className="text-gray-500">Table</span><span className="text-right">{(completedSale.sale as any).table_name}</span></>}
-                    </div>
-                  </div>
-
-                  <div className="py-2 border-b border-dashed border-gray-400">
-                    <div className="grid grid-cols-[1fr_28px_64px_70px] gap-x-1 font-bold text-[10px] text-gray-700 pb-1 border-b border-gray-200 mb-1">
-                      <span>Item</span>
-                      <span className="text-center">Qty</span>
-                      <span className="text-right">Price</span>
-                      <span className="text-right">Amount</span>
-                    </div>
-                    {completedSale.items.map((item, i) => {
-                      const price = cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate);
-                      return (
-                        <div key={i} className="grid grid-cols-[1fr_28px_64px_70px] gap-x-1 py-1 text-[10px] border-b border-dotted border-gray-200 last:border-b-0 items-start">
-                          <span className="leading-snug break-words">{item.product.name}{item.variant ? ` (${variantLabel(item.variant)})` : ''}</span>
-                          <span className="text-center">{item.quantity}</span>
-                          <span className="text-right tabular-nums">{price.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                          <span className="text-right tabular-nums font-medium">{(price * item.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="py-2 space-y-1 border-b border-dashed border-gray-400">
-                    <div className="flex justify-between items-baseline font-bold text-[13px] text-gray-900">
-                      <span>TOTAL ({completedSale.sale.currency})</span>
-                      <span className="tabular-nums">{Number(completedSale.sale.total).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                    </div>
-                    <div className="flex justify-between text-[10px] text-gray-700">
-                      <span>Payment</span>
-                      <span className="capitalize">{completedSale.sale.payment_method}</span>
-                    </div>
-                    {completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null && (
-                      <>
-                        <div className="flex justify-between text-[10px] text-gray-700">
-                          <span>Cash Received</span>
-                          <span className="tabular-nums">{Number(completedSale.sale.amount_paid).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                        </div>
-                        <div className="flex justify-between text-[10px] text-gray-700">
-                          <span>Change</span>
-                          <span className="tabular-nums">{Number(completedSale.sale.change_due ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                  {completedSale.sale.payment_method === 'transfer' && hasBankDetails({
-                    bankName: settings.bankName,
-                    bankAccountName: settings.bankAccountName,
-                    bankAccountNumber: settings.bankAccountNumber,
-                    whatsappNumber: settings.whatsappNumber,
-                  }) && (
-                    <div className="mt-3 border-t border-dashed border-gray-300 pt-2">
-                      <div className="text-center font-bold text-[10px] tracking-widest text-gray-700">HOW TO PAY</div>
-                      <ol className="mt-1.5 space-y-1 text-[10px] text-gray-700 list-decimal list-inside">
-                        <li>
-                          Transfer{' '}
-                          <span className="font-semibold">
-                            {formatTransferAmount(completedSale.sale.total, completedSale.sale.currency)}
-                          </span>{' '}
-                          to the account below.
-                        </li>
-                        {settings.bankName && <li>Bank: <span className="font-semibold">{settings.bankName}</span></li>}
-                        {settings.bankAccountName && (
-                          <li>Account name: <span className="font-semibold">{settings.bankAccountName}</span></li>
-                        )}
-                        {settings.bankAccountNumber && (
-                          <li>Account number: <span className="font-semibold font-mono">{settings.bankAccountNumber}</span></li>
-                        )}
-                        <li>Take a photo or screenshot of the payment receipt.</li>
-                        <li>
-                          Send it to us on WhatsApp{' '}
-                          {settings.whatsappNumber && <span className="font-semibold">({settings.whatsappNumber})</span>} to
-                          confirm your order.
-                        </li>
-                        <li>Quote reference <span className="font-mono font-semibold">{completedSale.sale.invoice_number}</span>.</li>
-                      </ol>
-                      <div className="text-center text-[10px] text-gray-600 mt-1.5">
-                        Your order is confirmed once we verify the receipt.
-                      </div>
-                    </div>
-                  )}
-                  <div className="border-t border-dashed border-gray-400 mt-3 pt-3 text-center">
-                    <div className="text-[10px] font-semibold text-gray-700">Powered by Cyberville Bar POS</div>
-                  </div>
-                </div>
+                {completedSale.queued && (
+                  <p className="mb-3 rounded-lg bg-amber-100 p-3 text-sm text-amber-900">
+                    Saved on this device. It uploads by itself when the internet is back, so do not ring it up again.
+                  </p>
+                )}
+                {/* The page that prints, so the two cannot differ. */}
+                <iframe
+                  title="Receipt"
+                  srcDoc={receiptHtml(receiptInput(completedSale.sale, completedSale.items))}
+                  className="mx-auto block w-[290px] bg-white"
+                  onLoad={(e) => {
+                    const doc = e.currentTarget.contentDocument;
+                    if (doc) e.currentTarget.style.height = `${doc.documentElement.scrollHeight + 8}px`;
+                  }}
+                />
               </div>
 
               <div className="p-4 border-t border-gray-200 shrink-0">
@@ -1422,7 +1259,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 )}
                 <div className="flex gap-2">
                   <button
-                    onClick={printReceipt}
+                    onClick={() => void print(receiptInput(completedSale.sale, completedSale.items))}
                     className="flex-1 py-2.5 rounded-xl bg-primary text-white font-medium text-sm hover:bg-primary/90 flex items-center justify-center gap-2"
                   >
                     <Printer className="w-4 h-4" />
