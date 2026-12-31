@@ -377,6 +377,7 @@ export default function POSPage() {
     if (secondaryPhone) receipt += center(`Tel: ${secondaryPhone}`, W) + '\n';
     if (license) receipt += center(`Lic: ${license}`, W) + '\n';
     receipt += hr + '\n';
+    receipt += center('Thank you for coming to Munuki Link Bar', W) + '\n';
     receipt += center('SALES RECEIPT', W) + '\n';
     receipt += hr + '\n';
     receipt += line('Invoice: ', completedSale.sale.invoice_number) + '\n';
@@ -421,7 +422,6 @@ export default function POSPage() {
       }, W);
     }
     receipt += hr + '\n';
-    receipt += center('Thank you for your purchase!', W) + '\n';
     receipt += center('Cyberville: 0922734334 | +211 928 000 601', W) + '\n';
     receipt += center('Cyberville Bar POS', W) + '\n';
 
@@ -1296,6 +1296,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                       {receiptStoreLine(settings.legalName || settings.storeName)}
                     </div>
                   )}
+                  <div className="text-center text-[10px] text-gray-700 pb-1">Thank you for coming to Munuki Link Bar</div>
                   <div className="text-center border-b border-dashed border-gray-300 pb-2">
                     <div className="text-gray-600 text-[10px]">{settings.address || 'Munuki Suk Libya, Juba, South Sudan'}</div>
                     {settings.phone && <div className="text-gray-600 text-[10px]">Tel: {settings.phone}</div>}
