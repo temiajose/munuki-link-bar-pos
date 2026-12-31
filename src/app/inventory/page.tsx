@@ -463,8 +463,8 @@ export default function InventoryPage() {
   };
 
   const downloadTemplate = () => {
-    const headers = ['name', 'generic_name', 'category', 'sku', 'product_code', 'manufacturer', 'currency', 'unit_price', 'cost_price', 'quantity_in_stock', 'reorder_level', 'batch_number'];
-    const exampleRow = ['Nile Special (Bottle)', '', 'beer', 'NILE-SP', 'MLB-001', 'Nile Breweries', 'SSP', 3000, 2000, 72, 24, ''];
+    const headers = ['name', 'category', 'sku', 'currency', 'unit_price', 'cost_price', 'quantity_in_stock', 'reorder_level'];
+    const exampleRow = ['Nile Special (Bottle)', 'beer', 'NILE-SP', 'SSP', 3000, 2000, 72, 24];
     const ws = XLSX.utils.aoa_to_sheet([headers, exampleRow]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Products');
@@ -824,14 +824,11 @@ export default function InventoryPage() {
         </Card>
 
         {/* Add Modal */}
-        <Modal open={showAddModal} onClose={() => setShowAddModal(false)} title="Add New Product" size="lg">
+        <Modal open={showAddModal} onClose={() => setShowAddModal(false)} title="Add Drink / Item" size="lg">
           <form className="space-y-4" onSubmit={handleAdd}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input label="Product Name" id="name" placeholder="e.g. Amoxicillin 500mg" />
-              <Input label="Style / Type" id="generic" placeholder="e.g. Maxi / Midi" />
-              <Input label="SKU" id="sku" placeholder="Auto if left empty" />
-              <Input label="Product Code" id="product_code" placeholder="e.g. PC-001" />
-              <Input label="Barcode" id="barcode" placeholder="Optional barcode" />
+              <Input label="Product Name" id="name" placeholder="e.g. Nile Special (Bottle)" />
+              <Input label="Style / Type" id="generic" placeholder="" />
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1">Category</label>
                 <div className="flex gap-2">
@@ -847,26 +844,16 @@ export default function InventoryPage() {
                   </div>
                 )}
               </div>
-              <Input label="Brand (optional)" id="manufacturer" placeholder="e.g. Nile Breweries" />
               <Select label="Currency" id="currency" options={currencyOptions} value={addCurrency} onChange={(e) => changeCurrency('add', e.target.value as Currency)} />
-              <div />
-              <Input label={`Unit Price (${addCurrency})`} id="price" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
+              <Input label={`Selling Price (${addCurrency})`} id="price" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
               <Input label={`Cost Price (${addCurrency})`} id="cost" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
-              <Input label="Quantity" id="quantity" type="number" inputMode="numeric" placeholder="0" />
+              <Input label="Quantity in Stock" id="quantity" type="number" inputMode="numeric" placeholder="0" />
               <Input label="Reorder Level" id="reorder" type="number" inputMode="numeric" placeholder="0" />
-              <Input label="Batch Number" id="batch" placeholder="e.g. BCH-001" />
+              <Input label="Batch Number" id="batch"  />
             </div>
-            <p className="text-xs text-muted-foreground">
-              Everything is optional — anything you leave blank is saved as empty or 0.
-            </p>
-            <div className="w-full">
-              <label className="block text-sm font-medium text-foreground mb-1">Description</label>
-              <textarea id="desc" placeholder="Optional product description" className="w-full rounded-lg border border-border p-3 text-sm h-20 focus:outline-none focus:ring-2 focus:ring-primary" />
-            </div>
-            {imagesAndVariants('add')}
             <div className="flex justify-end gap-3">
               <Button variant="ghost" type="button" onClick={() => setShowAddModal(false)}>Cancel</Button>
-              <Button type="submit">Save Product</Button>
+              <Button type="submit">Save Item</Button>
             </div>
           </form>
         </Modal>
@@ -877,9 +864,6 @@ export default function InventoryPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input label="Product Name" id="ename" value={editProduct.name || ''} onChange={e => setEditProduct({ ...editProduct, name: e.target.value })} />
 
-              <Input label="SKU" id="esku" value={editProduct.sku || ''} onChange={e => setEditProduct({ ...editProduct, sku: e.target.value })} />
-              <Input label="Product Code" id="eproduct_code" value={editProduct.product_code || ''} onChange={e => setEditProduct({ ...editProduct, product_code: e.target.value })} />
-              <Input label="Brand (optional)" id="emanufacturer" value={editProduct.manufacturer || ''} onChange={e => setEditProduct({ ...editProduct, manufacturer: e.target.value })} />
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1">Category</label>
                 <div className="flex gap-2">
@@ -908,7 +892,6 @@ export default function InventoryPage() {
                 Variants set below — unit price &amp; quantity above are auto-derived from the first variant and the total.
               </p>
             )}
-            {imagesAndVariants('edit')}
             <div className="flex justify-end gap-3">
               <Button variant="ghost" type="button" onClick={() => setShowEditModal(false)}>Cancel</Button>
               <Button type="submit">Save Changes</Button>
