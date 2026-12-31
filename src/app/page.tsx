@@ -27,7 +27,7 @@ export default function PinLoginPage() {
 
   useEffect(() => {
     if (!hasHydrated || !isAuthenticated || !user) return;
-    const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+    const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
     router.replace(roleHome[user.role] || '/dashboard');
   }, [hasHydrated, isAuthenticated, user, router]);
 
@@ -46,7 +46,7 @@ export default function PinLoginPage() {
               const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
               try { localStorage.setItem('munuki-last-auth', JSON.stringify({ mode:'pin', pin:newPin, user: authUser })); } catch {}
               login(authUser, branch);
-              const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+              const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
               router.push(roleHome[authUser.role] || '/dashboard');
             } else {
               setError(data?.error || 'Invalid PIN. Please try again.');
@@ -58,7 +58,7 @@ export default function PinLoginPage() {
               const cached = JSON.parse(localStorage.getItem('munuki-last-auth') || 'null');
               if (cached?.mode === 'pin' && cached?.pin === newPin && cached?.user) {
                 login(cached.user, branch);
-                const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+                const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
                 router.push(roleHome[cached.user.role] || '/dashboard');
                 setLoading(false);
                 return;
@@ -87,7 +87,7 @@ export default function PinLoginPage() {
       if (data?.ok && data.user) {
         const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
         login(authUser, branch);
-        const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+        const roleHome: Record<string, string> = { attendant: '/pos', cashier: '/pos', manager: '/dashboard', owner: '/dashboard' };
         router.push(roleHome[authUser.role] || '/dashboard');
       } else {
         setError(data?.error || 'Invalid username or password.');

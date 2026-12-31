@@ -22,7 +22,7 @@ interface NavItem {
   roles: string[];
 }
 
-const ALL_ROLES = ['owner', 'manager', 'attendant'];
+const ALL_ROLES = ['owner', 'manager', 'attendant', 'cashier'];
 const MANAGEMENT_ROLES = ['owner', 'manager'];
 
 const navItems: NavItem[] = [
@@ -43,12 +43,14 @@ const roleBadge: Record<string, string> = {
   owner: 'bg-amber-100 text-amber-800',
   manager: 'bg-emerald-100 text-emerald-700',
   attendant: 'bg-yellow-100 text-yellow-700',
+  cashier: 'bg-blue-100 text-blue-700',
 };
 
 const roleLabel: Record<string, string> = {
   owner: 'Owner',
   manager: 'Manager',
   attendant: 'Attendant',
+  cashier: 'Cashier',
 };
 
 export function Sidebar() {

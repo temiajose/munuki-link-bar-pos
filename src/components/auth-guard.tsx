@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 
 const roleHome: Record<string, string> = {
   attendant: '/pos',
+  cashier: '/pos',
   manager: '/dashboard',
   owner: '/dashboard',
 };
@@ -54,7 +55,7 @@ export function AuthGuard({ children, allowedRoles }: { children: React.ReactNod
       router.replace(roleHome[user.role] || '/dashboard');
       return;
     }
-    if (user && user.role === 'attendant' && !ATTENDANT_PATHS.includes(pathname)) {
+    if (user && (user.role === 'attendant' || user.role === 'cashier') && !ATTENDANT_PATHS.includes(pathname)) {
       router.replace('/pos');
     }
   }, [hasHydrated, isAuthenticated, user, router, allowedRoles, pathname]);
@@ -62,7 +63,7 @@ export function AuthGuard({ children, allowedRoles }: { children: React.ReactNod
   if (!hasHydrated) return null;
   if (!isAuthenticated) return null;
   if (allowedRoles && user && !allowedRoles.includes(user.role)) return null;
-  if (user && user.role === 'attendant' && !ATTENDANT_PATHS.includes(pathname)) return null;
+  if (user && (user.role === 'attendant' || user.role === 'cashier') && !ATTENDANT_PATHS.includes(pathname)) return null;
 
   return <>{children}</>;
 }

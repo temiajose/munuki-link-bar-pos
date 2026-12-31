@@ -122,6 +122,7 @@ function normalizeCategories(categories: string[]): string[] {
 const defaultRoles: RoleConfig[] = [
   { id: 'owner', name: 'Owner', color: 'info' },
   { id: 'manager', name: 'Manager', color: 'success' },
+  { id: 'cashier', name: 'Cashier', color: 'info' },
   { id: 'attendant', name: 'Attendant', color: 'warning' },
 ];
 
@@ -231,7 +232,7 @@ export const useSettingsStore = create<SettingsStore>()(
         merged.roles = (merged.roles || []).map((r) => {
           if (r.id === 'admin') return { ...r, id: 'owner', name: r.name === 'Admin' ? 'Owner' : r.name };
           if (r.id === 'general_manager' || r.id === 'store_manager') return { ...r, id: 'manager', name: r.name === 'General Manager' || r.name === 'Store Manager' ? 'Manager' : r.name };
-          if (r.id === 'pharmacist' || r.id === 'cashier') return { ...r, id: 'attendant', name: 'Attendant' };
+          if (r.id === 'pharmacist') return { ...r, id: 'attendant', name: 'Attendant' };
           return r;
         });
         return merged;
