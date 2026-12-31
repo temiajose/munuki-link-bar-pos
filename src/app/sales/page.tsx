@@ -15,7 +15,7 @@ import { normalizeBranch } from '@/lib/branches';
 import { useSettingsStore } from '@/lib/settings-store';
 import { useSync } from '@/lib/use-sync';
 import { useRemoteRefresh } from '@/lib/use-remote-refresh';
-import { getAllSales, getSaleItemsBySale, getAllProducts, addSale, updateSale, deleteSale } from '@/lib/offline-db';
+import { getAllSales, getSaleItemsBySale, getAllProducts, addSale, updateSale, deleteSale, getAllStaff } from '@/lib/offline-db';
 import { seedLocalData } from '@/lib/seed-data';
 import { variantLabel } from '@/lib/variants';
 import type { Product, Sale, SaleItem } from '@/types/database';
@@ -67,6 +67,7 @@ export default function SalesPage() {
   const [editSale, setEditSale] = useState<Partial<Sale>>({});
   const [sales, setSales] = useState<Sale[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [staff, setStaff] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState(todayKey());
   const [page, setPage] = useState(1);
@@ -87,11 +88,18 @@ export default function SalesPage() {
     // The catalogue is needed alongside the sale lines: `sale_items` stores a
     // product_id, not the name that was actually sold.
     const scope = isOwner ? dashboardBranch : branch;
-    const [data, prods] = await Promise.all([getAllSales(scope), getAllProducts(scope)]);
+    const [data, prods, st] = await Promise.all([getAllSales(scope), getAllProducts(scope), getAllStaff(scope)]);
     setSales(data);
+    setStaff(st || []);
     setProducts(prods);
     setLoading(false);
   }, [isOwner, dashboardBranch, branch]);
+
+  const staffName = (userId?: string | null) => {
+    if (!userId) return '—';
+    const s = staff.find((x: any) => x.id === userId || x.staff_id === userId);
+    return s ? `${s.first_name || ''} ${s.last_name || ''}`.trim() || 'Unknown' : 'Unknown';
+  };
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -237,6 +245,7 @@ export default function SalesPage() {
               <thead>
                 <tr className="border-b border-border bg-muted/50">
                   <th className="text-left p-3 font-medium">Invoice</th>
+                  <th className="text-left p-3 font-medium">Sold By</th>
                   <th className="text-right p-3 font-medium">Total</th>
                   <th className="text-left p-3 font-medium">Payment</th>
                   <th className="text-left p-3 font-medium">Status</th>
@@ -248,6 +257,7 @@ export default function SalesPage() {
                 {paged.map((sale) => (
                   <tr key={sale.id} className="border-b border-border hover:bg-muted/30">
                     <td className="p-3 font-mono text-xs font-medium">{sale.invoice_number}</td>
+                    <td className="p-3 text-sm">{staffName((sale as any).user_id)}</td>
                     <td className="p-3 text-right font-semibold">{formatCurrencyPair(sale.total, sale.currency || 'SSP', settings.exchangeRate)}</td>
                     <td className="p-3"><Badge variant="default">{sale.payment_method}</Badge></td>
                     <td className="p-3"><Badge variant={sale.status === 'completed' ? 'success' : sale.status === 'returned' ? 'danger' : 'warning'}>{sale.status}</Badge></td>
@@ -262,7 +272,7 @@ export default function SalesPage() {
                   </tr>
                 ))}
                 {filtered.length === 0 && !loading && (
-                  <tr><td colSpan={6}><EmptyState icon={<ShoppingCart className="w-8 h-8 text-muted-foreground" />} title="No sales found" description="Record your first sale" /></td></tr>
+                  <tr><td colSpan={7}><EmptyState icon={<ShoppingCart className="w-8 h-8 text-muted-foreground" />} title="No sales found" description="Record your first sale" /></td></tr>
                 )}
               </tbody>
             </table>
@@ -335,6 +345,7 @@ export default function SalesPage() {
                 <div><p className="text-muted-foreground">Date</p><p className="font-medium">{formatDate(selected.created_at)}</p></div>
                 <div><p className="text-muted-foreground">Total</p><p className="font-bold text-primary">{formatCurrency(selected.total, selected.currency || 'SSP')}</p></div>
                 <div><p className="text-muted-foreground">Payment</p><Badge variant="default">{selected.payment_method}</Badge></div>
+                <div><p className="text-muted-foreground">Sold By</p><p className="font-medium">{staffName((selected as any).user_id)}</p></div>
                 <div><p className="text-muted-foreground">Status</p><Badge variant={selected.status === 'completed' ? 'success' : 'danger'}>{selected.status}</Badge></div>
               </div>
               <div>
