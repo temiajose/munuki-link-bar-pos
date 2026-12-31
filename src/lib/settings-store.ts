@@ -31,6 +31,7 @@ export interface StoreSettings {
   exchangeRate: number;
   categories: string[];
   roles: RoleConfig[];
+  tables: string[];
   updatedAt: number;
 }
 
@@ -68,6 +69,7 @@ export const SETTINGS_SYNC_FIELDS: (keyof SyncableSettings)[] = [
   'categories',
   'roles',
   'logoBase64',
+  'tables',
 ];
 
 export function settingsValue(s: StoreSettings): Record<string, unknown> {
@@ -123,6 +125,8 @@ const defaultRoles: RoleConfig[] = [
   { id: 'attendant', name: 'Attendant', color: 'warning' },
 ];
 
+const defaultTables = Array.from({ length: 30 }, (_, i) => `Table ${i + 1}`);
+
 const defaultSettings: StoreSettings = {
   storeName: 'Munuki link Bar',
   legalName: 'Munuki link Bar',
@@ -141,6 +145,7 @@ const defaultSettings: StoreSettings = {
   exchangeRate: 2000,
   categories: defaultCategories,
   roles: defaultRoles,
+  tables: defaultTables,
   updatedAt: 0,
 };
 
