@@ -377,46 +377,50 @@ export default function InventoryPage() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveVariants = variants.length > 0 ? variants.map(v => ({ ...v, currency: addCurrency })) : null;
-    const form = e.target as HTMLFormElement;
-    const readValue = (id: string) => (form.querySelector(`#${id}`) as HTMLInputElement)?.value ?? '';
-    const unitPrice = effectiveVariants
-      ? Number(effectiveVariants[0].unit_price) || 0
-      : toNumber(readValue('price'));
-    const totalQty = effectiveVariants
-      ? effectiveVariants.reduce((sum, v) => sum + (Number(v.quantity) || 0), 0)
-      : toNumber(readValue('quantity'));
-    const images = addImages;
-    const name = text(readValue('name'));
-    const data: Omit<Product, 'id' | 'created_at' | 'updated_at'> = {
-      name: name || 'Untitled product',
-      generic_name: text(readValue('generic')),
-      category: (form.querySelector('#category') as HTMLSelectElement)?.value || 'clothes',
-      sku: uniqueSku(text(readValue('sku'))),
-      product_code: text(readValue('product_code')),
-      barcode: text(readValue('barcode')) || null,
-      unit_price: toNumber(unitPrice),
-      cost_price: toNumber(readValue('cost')),
-      currency: (effectiveVariants?.[0]?.currency ?? addCurrency) as Currency,
-      quantity_in_stock: toNumber(totalQty),
-      reorder_level: toNumber(readValue('reorder')),
-      expiry_date: '2030-12-31',
-      alert_days: 0,
-      batch_number: text(readValue('batch')),
-      manufacturer: text(readValue('manufacturer')),
-      description: (form.querySelector('#desc') as HTMLTextAreaElement)?.value?.trim() || null,
-      image_url: images[0] ?? null,
-      images: images.length > 0 ? images : null,
-      variants: effectiveVariants,
-      is_active: true,
-      supplier_id: null,
-    };
-    await addProduct({ ...data, branch } as any);
-    await refreshCount();
-    setShowAddModal(false);
-    setNotice(null);
-    resetFeedImages();
-    await loadProducts();
+    try {
+      const effectiveVariants = variants.length > 0 ? variants.map(v => ({ ...v, currency: addCurrency })) : null;
+      const form = e.target as HTMLFormElement;
+      const readValue = (id: string) => (form.querySelector(`#${id}`) as HTMLInputElement)?.value ?? '';
+      const unitPrice = effectiveVariants
+        ? Number(effectiveVariants[0].unit_price) || 0
+        : toNumber(readValue('price'));
+      const totalQty = effectiveVariants
+        ? effectiveVariants.reduce((sum, v) => sum + (Number(v.quantity) || 0), 0)
+        : toNumber(readValue('quantity'));
+      const images = addImages;
+      const name = text(readValue('name'));
+      const data: Omit<Product, 'id' | 'created_at' | 'updated_at'> = {
+        name: name || 'Untitled product',
+        generic_name: text(readValue('generic')),
+        category: (form.querySelector('#category') as HTMLSelectElement)?.value || 'beer',
+        sku: uniqueSku(text(readValue('sku'))),
+        product_code: text(readValue('product_code')),
+        barcode: text(readValue('barcode')) || null,
+        unit_price: toNumber(unitPrice),
+        cost_price: toNumber(readValue('cost')),
+        currency: (effectiveVariants?.[0]?.currency ?? addCurrency) as Currency,
+        quantity_in_stock: toNumber(totalQty),
+        reorder_level: toNumber(readValue('reorder')),
+        expiry_date: '2030-12-31',
+        alert_days: 0,
+        batch_number: text(readValue('batch')),
+        manufacturer: text(readValue('manufacturer')),
+        description: (form.querySelector('#desc') as HTMLTextAreaElement)?.value?.trim() || null,
+        image_url: images[0] ?? null,
+        images: images.length > 0 ? images : [],
+        variants: effectiveVariants ?? [],
+        is_active: true,
+        supplier_id: null,
+      };
+      await addProduct({ ...data, branch } as any);
+      await refreshCount();
+      setShowAddModal(false);
+      setNotice(null);
+      resetFeedImages();
+      await loadProducts();
+    } catch (err: any) {
+      setNotice({ kind: 'warn', text: err?.message || 'Could not save item. Please try again.' });
+    }
   };
 
   const handleDelete = async (id: string) => {

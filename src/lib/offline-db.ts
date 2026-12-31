@@ -60,13 +60,26 @@ export async function getProductById(id: string): Promise<Product | undefined> {
   const row = await one<Product>('products', id);
   return row ? normalizeProduct(row) : undefined;
 }
+function cleanProductRow<T extends Record<string, any>>(row: T): T {
+  const out: any = { ...row };
+  if (out.images == null) out.images = [];
+  if (out.variants == null) out.variants = [];
+  if (out.expiry_date == null || out.expiry_date === '') out.expiry_date = '2030-12-31';
+  if (out.alert_days == null) out.alert_days = 0;
+  if (out.generic_name == null) out.generic_name = '';
+  if (out.batch_number == null) out.batch_number = '';
+  if (out.manufacturer == null) out.manufacturer = '';
+  if (out.sku == null) out.sku = '';
+  if (out.product_code == null) out.product_code = '';
+  if (out.description === undefined) out.description = null;
+  return out;
+}
 export async function addProduct(data: Omit<Product, 'id' | 'created_at' | 'updated_at'>): Promise<Product> {
-  const product: Product = { ...data, id: generateId(), created_at: now(), updated_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') } as Product;
+  const product: Product = cleanProductRow({ ...data, id: generateId(), created_at: now(), updated_at: now(), branch: normalizeBranch((data as any).branch || 'munuki') }) as Product;
   return normalizeProduct(await ins('products', product));
 }
 export async function updateProduct(id: string, data: Partial<Product>): Promise<void> {
-  const patch: any = { ...data, updated_at: now() };
-  if (Array.isArray(data.variants)) patch.variants = data.variants;
+  const patch: any = cleanProductRow({ ...data, updated_at: now() });
   await upd('products', id, patch);
 }
 export async function deleteProduct(id: string): Promise<void> { await del('products', id); }

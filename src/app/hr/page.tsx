@@ -90,20 +90,21 @@ export default function HRPage() {
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     const form = e.target as HTMLFormElement;
-    const pinRaw = ((form.querySelector('#fpin') as HTMLInputElement)?.value || '').trim();
+    const v = (id: string) => (form.querySelector('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
+    const pinRaw = v('fpin').trim();
     if (pinRaw && !/^\d{4}$/.test(pinRaw)) {
       alert('Login PIN must be exactly 4 digits.');
       return;
     }
-    const branch = ((form.querySelector('#fbranch') as HTMLSelectElement)?.value || 'munuki') as BranchId | 'both';
+    const branch = (v('fbranch') || 'munuki') as BranchId | 'both';
     const created = await addStaff({
-      first_name: (form.querySelector('#fname') as HTMLInputElement).value,
-      last_name: (form.querySelector('#lname') as HTMLInputElement).value,
-      role: (form.querySelector('#role') as HTMLSelectElement).value,
-      phone: (form.querySelector('#phone') as HTMLInputElement).value,
-      email: (form.querySelector('#email') as HTMLInputElement).value,
-      salary: Number((form.querySelector('#salary') as HTMLInputElement).value),
-      hire_date: (form.querySelector('#hire_date') as HTMLInputElement).value,
+      first_name: v('fname') || 'Staff',
+      last_name: v('lname'),
+      role: v('role') || 'attendant',
+      phone: v('phone'),
+      email: v('email'),
+      salary: Number(v('salary') || 0),
+      hire_date: v('hire_date') || new Date().toISOString().slice(0,10),
       is_active: true,
       branch,
     } as any);
@@ -126,18 +127,19 @@ export default function HRPage() {
     e.preventDefault();
     if (!editStaff) return;
     const form = e.target as HTMLFormElement;
-    const pinRaw = ((form.querySelector('#epin') as HTMLInputElement)?.value || '').trim();
+    const v = (id: string) => (form.querySelector('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
+    const pinRaw = v('epin').trim();
     if (pinRaw && !/^\d{4}$/.test(pinRaw)) {
       alert('Login PIN must be exactly 4 digits.');
       return;
     }
-    const branch = ((form.querySelector('#ebranch') as HTMLSelectElement)?.value || (editStaff as any).branch || 'munuki') as BranchId | 'both';
+    const branch = (v('ebranch') || (editStaff as any).branch || 'munuki') as BranchId | 'both';
     const update = {
-      first_name: (form.querySelector('#efname') as HTMLInputElement).value,
-      last_name: (form.querySelector('#elname') as HTMLInputElement).value,
-      role: (form.querySelector('#erole') as HTMLSelectElement).value,
-      phone: (form.querySelector('#ephone') as HTMLInputElement).value,
-      email: (form.querySelector('#eemail') as HTMLInputElement).value,
+      first_name: v('efname') || editStaff.first_name,
+      last_name: v('elname'),
+      role: v('erole') || editStaff.role,
+      phone: v('ephone'),
+      email: v('eemail'),
       salary: Number((form.querySelector('#esalary') as HTMLInputElement).value),
       hire_date: (form.querySelector('#ehire_date') as HTMLInputElement).value,
       is_active: (form.querySelector('#eis_active') as HTMLSelectElement).value === 'true',
