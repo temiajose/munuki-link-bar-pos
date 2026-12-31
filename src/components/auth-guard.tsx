@@ -17,7 +17,7 @@ const roleHome: Record<string, string> = {
  */
 const ATTENDANT_PATHS = ['/pos', '/expenses', '/daily-close'];
 
-const IDLE_MS = 3 * 60 * 1000;
+const IDLE_MS = 1 * 60 * 1000;
 
 export function AuthGuard({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: string[] }) {
   const { isAuthenticated, user, hasHydrated, logout } = useAuthStore();
