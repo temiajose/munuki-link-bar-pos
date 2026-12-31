@@ -372,18 +372,21 @@ export default function POSPage() {
     };
 
     let receipt = '';
+    receipt += center('MUNUKI LINK BAR', W) + '\n';
+    receipt += hr + '\n';
+    receipt += center('Thank you for coming to Munuki Link Bar', W) + '\n';
     receipt += centerBlock(addr) + '\n';
     if (phone) receipt += center(`Tel: ${phone}`, W) + '\n';
     if (secondaryPhone) receipt += center(`Tel: ${secondaryPhone}`, W) + '\n';
     if (license) receipt += center(`Lic: ${license}`, W) + '\n';
     receipt += hr + '\n';
-    receipt += center('Thank you for coming to Munuki Link Bar', W) + '\n';
     receipt += center('SALES RECEIPT', W) + '\n';
     receipt += hr + '\n';
     receipt += line('Invoice: ', completedSale.sale.invoice_number) + '\n';
     receipt += line('Date: ', dateStr) + '\n';
     receipt += line('Time: ', timeStr) + '\n';
     receipt += line('Attendant: ', attendantName) + '\n';
+    if ((completedSale.sale as any).table_name) receipt += line('Table: ', String((completedSale.sale as any).table_name)) + '\n';
     receipt += hr + '\n';
     receipt += pad('ITEM', 27) + padR('QTY', 3) + padR('PRICE', 9) + padR('TOTAL', 9) + '\n';
     receipt += hr + '\n';
@@ -422,8 +425,8 @@ export default function POSPage() {
       }, W);
     }
     receipt += hr + '\n';
+    receipt += center('Powered by Cyberville Bar POS', W) + '\n';
     receipt += center('Cyberville: 0922734334 | +211 928 000 601', W) + '\n';
-    receipt += center('Cyberville Bar POS', W) + '\n';
 
     const printWin = window.open('', '_blank', 'width=280,height=480');
     if (!printWin) return;
@@ -1302,72 +1305,71 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
 
               <div className="flex-1 overflow-y-auto p-4">
                 {/* Receipt Preview */}
-                <div ref={receiptRef} className="bg-white text-xs text-gray-900">
-                  <div className="text-center text-xl font-extrabold tracking-[0.35em] text-gray-900 pb-1 pl-[0.35em]">
-                    {RECEIPT_BRAND}
+                <div ref={receiptRef} className="bg-white text-xs text-gray-900 px-1">
+                  <div className="text-center pb-2 border-b border-dashed border-gray-300">
+                    <div className="text-2xl font-extrabold text-gray-900">Munuki Link Bar</div>
+                    <div className="text-[11px] text-gray-700 mt-1 font-medium">Thank you for coming to Munuki Link Bar</div>
+                    <div className="text-[10px] text-gray-500 mt-1">{settings.address || 'Munuki, Juba, South Sudan'}</div>
+                    {settings.phone && <div className="text-[10px] text-gray-500">Tel: {settings.phone}</div>}
+                    {settings.secondaryPhone && <div className="text-[10px] text-gray-500">Tel: {settings.secondaryPhone}</div>}
                   </div>
-                  {receiptStoreLine(settings.legalName || settings.storeName) && (
-                    <div className="text-center text-[11px] font-bold uppercase tracking-wide text-gray-800 -mt-0.5 pb-1">
-                      {receiptStoreLine(settings.legalName || settings.storeName)}
+
+                  <div className="py-2 border-b border-dashed border-gray-300">
+                    <div className="text-center font-bold tracking-[0.2em] text-[11px] text-gray-800 mb-2">SALES RECEIPT</div>
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex justify-between gap-4"><span className="text-gray-500">Invoice</span><span className="font-mono text-right">{completedSale.sale.invoice_number}</span></div>
+                      <div className="flex justify-between gap-4"><span className="text-gray-500">Date</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleDateString('en-GB')}</span></div>
+                      <div className="flex justify-between gap-4"><span className="text-gray-500">Time</span><span className="text-right">{new Date(completedSale.sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>
+                      <div className="flex justify-between gap-4"><span className="text-gray-500">Cashier</span><span className="text-right">{user?.first_name} {user?.last_name}</span></div>
+                      {(completedSale.sale as any).table_name && <div className="flex justify-between gap-4"><span className="text-gray-500">Table</span><span className="text-right">{(completedSale.sale as any).table_name}</span></div>}
                     </div>
-                  )}
-                  <div className="text-center text-[10px] text-gray-700 pb-1">Thank you for coming to Munuki Link Bar</div>
-                  <div className="text-center border-b border-dashed border-gray-300 pb-2">
-                    <div className="text-gray-600 text-[10px]">{settings.address || 'Munuki Suk Libya, Juba, South Sudan'}</div>
-                    {settings.phone && <div className="text-gray-600 text-[10px]">Tel: {settings.phone}</div>}
-                    {settings.secondaryPhone && <div className="text-gray-600 text-[10px]">Tel: {settings.secondaryPhone}</div>}
-                    {settings.licenseNumber && <div className="text-gray-600 text-[10px]">License: {settings.licenseNumber}</div>}
                   </div>
-                  <div className="text-center font-bold tracking-widest text-[10px] text-gray-700 py-2">SALES RECEIPT</div>
-                  <div className="space-y-0.5 text-[11px] mb-2">
-                    <div className="flex justify-between"><span className="text-gray-600 w-20">Invoice</span><span className="flex-1 text-right font-mono">{completedSale.sale.invoice_number}</span></div>
-                    <div className="flex justify-between"><span className="text-gray-600 w-20">Date</span><span className="flex-1 text-right">{new Date(completedSale.sale.created_at).toLocaleDateString('en-SS')}</span></div>
-                    <div className="flex justify-between"><span className="text-gray-600 w-20">Time</span><span className="flex-1 text-right">{new Date(completedSale.sale.created_at).toLocaleTimeString('en-SS')}</span></div>
-                    <div className="flex justify-between"><span className="text-gray-600 w-20">Cashier</span><span className="flex-1 text-right">{user?.first_name} {user?.last_name}</span></div>
-                  </div>
-                  <div className="border-t border-dashed border-gray-300 pt-2">
-                    <div className="flex font-bold text-[10px] text-gray-700 mb-1 px-0.5">
-                      <span className="flex-1">ITEM</span>
-                      <span className="w-8 text-center">QTY</span>
-                      <span className="w-16 text-right">PRICE</span>
-                      <span className="w-16 text-right">TOTAL</span>
+
+                  <div className="py-2 border-b border-dashed border-gray-300">
+                    <div className="grid grid-cols-[1fr_36px_72px_72px] gap-1 font-bold text-[10px] text-gray-700 mb-1">
+                      <span>ITEM</span>
+                      <span className="text-center">QTY</span>
+                      <span className="text-right">PRICE</span>
+                      <span className="text-right">AMOUNT</span>
                     </div>
-                    {completedSale.items.map((item, i) => (
-                      <div key={i} className="flex py-1 border-b border-gray-100 text-[11px] px-0.5">
-                        <span className="flex-1 truncate">
-                          {item.product.name}
-                          {item.variant && <span className="text-violet-700"> / {variantLabel(item.variant)}</span>}
-                        </span>
-                        <span className="w-8 text-center">{item.quantity}</span>
-                        <span className="w-16 text-right font-mono tabular-nums">{cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                        <span className="w-16 text-right font-mono tabular-nums font-medium">{(cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate) * item.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
-                      </div>
-                    ))}
+                    {completedSale.items.map((item, i) => {
+                      const price = cartItemConvertedPrice(item, completedSale.sale.currency, settings.exchangeRate);
+                      return (
+                        <div key={i} className="grid grid-cols-[1fr_36px_72px_72px] gap-1 py-1 text-[11px] border-b border-gray-100 last:border-b-0">
+                          <span className="pr-1 leading-snug">
+                            {item.product.name}
+                            {item.variant && <span className="text-violet-700"> / {variantLabel(item.variant)}</span>}
+                          </span>
+                          <span className="text-center">{item.quantity}</span>
+                          <span className="text-right font-mono tabular-nums">{price.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                          <span className="text-right font-mono tabular-nums font-medium">{(price * item.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="flex justify-between text-sm font-bold pt-2 border-t border-gray-300">
-                    <span>TOTAL ({completedSale.sale.currency})</span>
-                    <span className="font-mono tabular-nums">{completedSale.sale.total.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+
+                  <div className="py-2 space-y-1 text-[11px]">
+                    <div className="flex justify-between font-bold text-sm text-gray-900">
+                      <span>TOTAL ({completedSale.sale.currency})</span>
+                      <span className="font-mono tabular-nums">{Number(completedSale.sale.total).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                    </div>
+                    <div className="flex justify-between text-gray-700">
+                      <span>Payment Method</span>
+                      <span className="capitalize font-medium">{completedSale.sale.payment_method}</span>
+                    </div>
+                    {completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null && (
+                      <>
+                        <div className="flex justify-between text-gray-700">
+                          <span>Cash Received</span>
+                          <span className="font-mono tabular-nums">{Number(completedSale.sale.amount_paid).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                        </div>
+                        <div className="flex justify-between text-gray-700">
+                          <span>Change</span>
+                          <span className="font-mono tabular-nums">{Number(completedSale.sale.change_due ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <div className="flex justify-between text-[11px] text-gray-700 mt-0.5">
-                    <span>Payment</span>
-                    <span className="capitalize font-medium">{completedSale.sale.payment_method}</span>
-                  </div>
-                  {completedSale.sale.payment_method === 'cash' && completedSale.sale.amount_paid != null && (
-                    <>
-                      <div className="flex justify-between text-[11px] text-gray-700 mt-0.5">
-                        <span>Paid</span>
-                        <span className="font-mono tabular-nums">
-                          {completedSale.sale.amount_paid.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-[11px] text-gray-700 mt-0.5">
-                        <span>Change</span>
-                        <span className="font-mono tabular-nums">
-                          {(completedSale.sale.change_due ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                        </span>
-                      </div>
-                    </>
-                  )}
                   {completedSale.sale.payment_method === 'transfer' && hasBankDetails({
                     bankName: settings.bankName,
                     bankAccountName: settings.bankAccountName,
@@ -1404,11 +1406,10 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                       </div>
                     </div>
                   )}
-                  <div className="border-t border-dashed border-gray-300 mt-3 pt-2">
-                    <div className="text-center text-gray-700 text-[10px]">Thank you for your purchase!</div>
-                    <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville: 0922734334 | +211 928 000 601</div>
-                    <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville Bar POS</div>
-                    <div className="text-center text-[9px] text-gray-400 mt-2">- - -  ✂  - - -</div>
+                  <div className="border-t border-dashed border-gray-300 mt-3 pt-3 text-center">
+                    <div className="text-[10px] font-semibold text-gray-700">Powered by Cyberville Bar POS</div>
+                    <div className="text-[9px] text-gray-500 mt-1">Cyberville: 0922734334 | +211 928 000 601</div>
+                    <div className="text-[9px] text-gray-400 mt-2">- - -  ✂  - - -</div>
                   </div>
                 </div>
               </div>
