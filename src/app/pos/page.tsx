@@ -415,7 +415,7 @@ export default function POSPage() {
     }
     receipt += hr + '\n';
     receipt += center('Thank you for your purchase!', W) + '\n';
-    receipt += center('Cyberville: 0922734334', W) + '\n';
+    receipt += center('Cyberville: 0922734334 | +211 928 000 601', W) + '\n';
     receipt += center('Cyberville Bar POS', W) + '\n';
 
     const printWin = window.open('', '_blank', 'width=280,height=480');
@@ -1383,7 +1383,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                   )}
                   <div className="border-t border-dashed border-gray-300 mt-3 pt-2">
                     <div className="text-center text-gray-700 text-[10px]">Thank you for your purchase!</div>
-                    <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville: 0922734334</div>
+                    <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville: 0922734334 | +211 928 000 601</div>
                     <div className="text-center text-gray-600 text-[9px] mt-0.5">Cyberville Bar POS</div>
                     <div className="text-center text-[9px] text-gray-400 mt-2">- - -  ✂  - - -</div>
                   </div>
