@@ -234,6 +234,8 @@ export default function POSPage() {
     }, 0);
   }, [cart, currency, settings.exchangeRate]);
 
+  const existingTabTotal = activeTabSale ? Number((activeTabSale as any).total || 0) : 0;
+  const amountDue = subtotal + existingTabTotal;
   const itemCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
 
   // Cash tendering: the attendant types what the customer handed over and the
@@ -242,11 +244,13 @@ export default function POSPage() {
   // "less than the total", which is what gates the Confirm button.
   const paidAmount = Number(amountPaid);
   const hasTender = paymentMethod === 'cash' && amountPaid.trim() !== '' && !Number.isNaN(paidAmount);
-  const changeDue = hasTender ? Math.round((paidAmount - subtotal) * 100) / 100 : 0;
+  const changeDue = hasTender ? Math.round((paidAmount - amountDue) * 100) / 100 : 0;
   const cashShort = paymentMethod === 'cash' && (!hasTender || paidAmount < subtotal);
 
   const handlePay = async () => {
-    if ((cart.length === 0 && !activeTabSale) || processing || cashShort) return;
+    if ((cart.length === 0 && !activeTabSale) || processing) return;
+    const cashShortNow = paymentMethod === 'cash' && (!amountPaid || Number(amountPaid) < (amountDue || 0));
+    if (cashShortNow) return;
     setProcessing(true);
 
     try {
@@ -663,7 +667,9 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
     setCart([]);
     setSearch('');
     setCategory('all');
-    const existing = openTabs.find((t: any) => t.table_name === tableName && t.status === 'open');
+    const freshTabs = await getOpenTabs(branch);
+    setOpenTabs(freshTabs as any);
+    const existing = (freshTabs as any[]).find((t: any) => t.table_name === tableName && t.status === 'open');
     if (existing) {
       setActiveTabSale(existing);
       const items = await getSaleItemsBySale(existing.id);
@@ -724,13 +730,19 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
 
   const cartFooterBlock = (onPay?: () => void) => (
     <div className="border-t border-gray-200 p-3 shrink-0">
+      {existingTabTotal > 0 && (
+        <div className="flex justify-between text-sm mb-1 text-amber-700">
+          <span>Running tab</span>
+          <span className="font-medium">{formatCurrency(existingTabTotal, currency)}</span>
+        </div>
+      )}
       <div className="flex justify-between text-sm mb-1">
-        <span className="text-gray-500">Subtotal</span>
+        <span className="text-gray-500">{existingTabTotal > 0 ? 'New items' : 'Subtotal'}</span>
         <span className="font-medium">{formatCurrency(subtotal, currency)}</span>
       </div>
       <div className="flex justify-between text-lg font-bold mb-3">
         <span>Total</span>
-        <span className="text-primary">{formatCurrency(subtotal, currency)}</span>
+        <span className="text-primary">{formatCurrency(amountDue, currency)}</span>
       </div>
       <div className="flex gap-2">
         {selectedTable && (
@@ -847,15 +859,15 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                       <button
                         key={t}
                         onClick={async () => { await openTable(t); setPosTab('products'); }}
-                        className={`rounded-2xl border p-4 text-left transition-all ${occupied ? 'border-amber-400 bg-amber-50 shadow-sm' : 'border-gray-200 bg-white hover:border-primary/40 hover:bg-gray-50'}`}
+                        className={`rounded-2xl border-2 p-4 text-left transition-all ${occupied ? 'border-red-500 bg-red-100 shadow-md ring-2 ring-red-200' : 'border-green-200 bg-white hover:border-primary/40 hover:bg-gray-50'}`}
                       >
                         <div className="flex items-center justify-between mb-2">
                           <span className="font-bold text-gray-900">{t}</span>
-                          <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${occupied ? 'bg-amber-200 text-amber-900' : 'bg-green-100 text-green-700'}`}>
-                            {occupied ? 'Occupied' : 'Free'}
+                          <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${occupied ? 'bg-red-600 text-white' : 'bg-green-100 text-green-700'}`}>
+                            {occupied ? 'OCCUPIED' : 'Free'}
                           </span>
                         </div>
-                        <div className="text-xs text-gray-500">
+                        <div className={`text-sm font-semibold ${occupied ? 'text-red-800' : 'text-gray-500'}`}>
                           {occupied ? `Running tab: ${formatCurrency(Number((tab as any).total || 0), ((tab as any).currency || 'SSP'))}` : 'No open tab'}
                         </div>
                       </button>
@@ -1015,9 +1027,10 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
               </button>
               <button
                 onClick={() => setShowPayment(true)}
-                className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm active:scale-[0.98]"
+                disabled={cart.length === 0 && !activeTabSale}
+                className="flex-1 py-3 rounded-xl bg-primary text-white font-bold text-sm active:scale-[0.98] disabled:opacity-50"
               >
-                Pay {formatCurrency(subtotal, currency)}
+                Pay {formatCurrency(amountDue, currency)}
               </button>
             </div>
           </div>
@@ -1131,7 +1144,8 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                 {/* Total */}
                 <div className="text-center py-4 bg-gray-50 rounded-xl">
                   <div className="text-sm text-gray-500 mb-1">Amount to Pay</div>
-                  <div className="text-3xl font-bold text-primary">{formatCurrency(subtotal, currency)}</div>
+                  <div className="text-3xl font-bold text-primary">{formatCurrency(amountDue, currency)}</div>
+                  {existingTabTotal > 0 && <div className="text-xs text-amber-700 mt-1">Includes running tab: {formatCurrency(existingTabTotal, currency)} + new items: {formatCurrency(subtotal, currency)}</div>}
                 </div>
 
                 {/* Payment Method */}
@@ -1178,7 +1192,7 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                       />
                       <button
                         type="button"
-                        onClick={() => setAmountPaid(String(subtotal))}
+                        onClick={() => setAmountPaid(String(amountDue))}
                         className="px-3 rounded-xl border border-gray-300 text-sm font-medium hover:bg-gray-50"
                       >
                         Exact
@@ -1213,9 +1227,12 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                   <div className="flex justify-between"><span className="text-gray-500">Items</span><span>{itemCount}</span></div>
                   <div className="flex justify-between"><span className="text-gray-500">Currency</span><span>{currency}</span></div>
                   <div className="flex justify-between"><span className="text-gray-500">Payment</span><span className="capitalize">{paymentMethod}</span></div>
+                  {existingTabTotal > 0 && (
+                    <div className="flex justify-between"><span className="text-gray-500">Existing tab</span><span>{formatCurrency(existingTabTotal, currency)}</span></div>
+                  )}
                   <div className="flex justify-between font-bold text-base pt-1 border-t border-gray-200">
                     <span>Total</span>
-                    <span className="text-primary">{formatCurrency(subtotal, currency)}</span>
+                    <span className="text-primary">{formatCurrency(amountDue, currency)}</span>
                   </div>
                 </div>
               </div>
