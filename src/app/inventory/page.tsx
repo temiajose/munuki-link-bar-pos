@@ -824,33 +824,26 @@ export default function InventoryPage() {
         </Card>
 
         {/* Add Modal */}
-        <Modal open={showAddModal} onClose={() => setShowAddModal(false)} title="Add Drink / Item" size="lg">
+        <Modal open={showAddModal} onClose={() => setShowAddModal(false)} title="Add Drink / Item" size="md">
           <form className="space-y-4" onSubmit={handleAdd}>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input label="Product Name" id="name" placeholder="e.g. Nile Special (Bottle)" />
-              <Input label="Style / Type" id="generic" placeholder="" />
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Category</label>
-                <div className="flex gap-2">
-                  <select id="category" className="flex-1 h-10 rounded-lg border border-border bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary">
-                    {categories.filter(c => c.value !== 'all').map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                  </select>
-                  <button type="button" onClick={() => setShowNewCat(!showNewCat)} className="px-3 h-10 rounded-lg border border-border bg-white text-sm font-medium hover:bg-gray-50 whitespace-nowrap">+ New</button>
-                </div>
-                {showNewCat && (
-                  <div className="flex gap-2 mt-2">
-                    <input type="text" value={newCatInput} onChange={e => setNewCatInput(e.target.value)} placeholder="Category name..." className="flex-1 h-9 rounded-lg border border-border bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (newCatInput.trim()) { settings.addCategory(newCatInput.trim()); setNewCatInput(''); setShowNewCat(false); } } }} />
-                    <button type="button" onClick={() => { if (newCatInput.trim()) { settings.addCategory(newCatInput.trim()); setNewCatInput(''); setShowNewCat(false); } }} className="px-3 h-9 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90">Add</button>
-                  </div>
-                )}
-              </div>
-              <Select label="Currency" id="currency" options={currencyOptions} value={addCurrency} onChange={(e) => changeCurrency('add', e.target.value as Currency)} />
-              <Input label={`Selling Price (${addCurrency})`} id="price" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
-              <Input label={`Cost Price (${addCurrency})`} id="cost" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
-              <Input label="Quantity in Stock" id="quantity" type="number" inputMode="numeric" placeholder="0" />
-              <Input label="Reorder Level" id="reorder" type="number" inputMode="numeric" placeholder="0" />
-              <Input label="Batch Number" id="batch"  />
+            <Input label="Item Name" id="name" placeholder="e.g. Nile Special (Bottle)" />
+            <div>
+              <label className="block text-sm font-medium text-foreground mb-1">Category</label>
+              <select id="category" defaultValue="beer" className="flex h-10 w-full rounded-lg border border-border bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary">
+                {categories.filter(c => c.value !== 'all').map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
             </div>
+            <Input label="Selling Price (SSP)" id="price" type="number" step="0.01" min="0" inputMode="decimal" placeholder="0" />
+            <Input label="Quantity in Stock" id="quantity" type="number" inputMode="numeric" placeholder="0" />
+            <input type="hidden" id="currency" value="SSP" />
+            <input type="hidden" id="cost" value="0" />
+            <input type="hidden" id="reorder" value="10" />
+            <input type="hidden" id="generic" value="" />
+            <input type="hidden" id="sku" value="" />
+            <input type="hidden" id="product_code" value="" />
+            <input type="hidden" id="barcode" value="" />
+            <input type="hidden" id="manufacturer" value="" />
+            <input type="hidden" id="batch" value="" />
             <div className="flex justify-end gap-3">
               <Button variant="ghost" type="button" onClick={() => setShowAddModal(false)}>Cancel</Button>
               <Button type="submit">Save Item</Button>
