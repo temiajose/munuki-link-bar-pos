@@ -323,7 +323,11 @@ export default function POSPage() {
 
       await refreshCount();
       await loadOpenTabs();
-      setCompletedSale({ sale: { ...sale, created_at: new Date().toISOString() }, items: [...cart] });
+      const existingItems = (activeTabItems || []).map((si: any) => {
+        const product = products.find(p => p.id === si.product_id) || { id: si.product_id, name: 'Item', unit_price: Number(si.unit_price || 0), currency: (sale as any).currency || 'SSP' } as any;
+        return { product: { ...product, unit_price: Number(si.unit_price || product.unit_price || 0), currency: (sale as any).currency || product.currency || 'SSP' }, variant: null, quantity: Number(si.quantity || 0) } as any;
+      });
+      setCompletedSale({ sale: { ...sale, created_at: new Date().toISOString() }, items: [...existingItems, ...cart] });
       setCart([]);
       setActiveTabSale(null);
       setActiveTabItems([]);

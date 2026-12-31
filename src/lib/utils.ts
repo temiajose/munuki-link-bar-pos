@@ -185,7 +185,7 @@ body {
    cropped the shop name on every receipt. 20mm is a real gap that clears it
    with room to spare on 58mm and 80mm stock, whatever the driver does with
    the margins. */
-.top-lead { height: 20mm; }
+.top-lead { height: 4mm; }
 .brand {
   font-family: Arial, Helvetica, sans-serif;
   font-weight: 800;
