@@ -46,18 +46,19 @@ function buildBreakdown(sales: Sale[], expenses: Expense[], purchases: Purchase[
   const totals = emptyTotals();
   for (const s of sales) {
     const m = byMethod[s.payment_method] || emptyTotals();
-    m.ssp += s.currency === 'USD' ? 0 : s.total;
-    m.usd += s.currency === 'USD' ? s.total : 0;
-    totals.ssp += s.currency === 'USD' ? 0 : s.total;
-    totals.usd += s.currency === 'USD' ? s.total : 0;
+    const amount = Number(s.total) || 0;
+    if (s.currency === 'USD') { m.usd += amount; totals.usd += amount; }
+    else { m.ssp += amount; totals.ssp += amount; }
   }
   const exp = emptyTotals();
   for (const e of expenses) {
-    if (e.currency === 'USD') exp.usd += e.amount; else exp.ssp += e.amount;
+    const amount = Number(e.amount) || 0;
+    if (e.currency === 'USD') exp.usd += amount; else exp.ssp += amount;
   }
   const pur = emptyTotals();
   for (const p of purchases) {
-    if (p.currency === 'USD') pur.usd += p.total; else pur.ssp += p.total;
+    const amount = Number(p.total) || 0;
+    if (p.currency === 'USD') pur.usd += amount; else pur.ssp += amount;
   }
   return { byMethod, totals, exp, pur };
 }

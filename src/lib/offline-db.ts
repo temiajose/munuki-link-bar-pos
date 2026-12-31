@@ -11,6 +11,29 @@ function dailyCloseId(branch: BranchId, businessDate: string): string {
 }
 function now() { return new Date().toISOString(); }
 
+const NUMERIC_FIELDS = new Set([
+  'unit_price','cost_price','quantity_in_stock','reorder_level','alert_days',
+  'subtotal','discount','tax','total','amount_paid','change_due','cash_tendered_ssp','cash_tendered_usd',
+  'amount','spent','salary','base_salary','allowances','deductions','net_pay',
+  'quantity','unit_cost',
+  'sales_total_ssp','sales_total_usd','cash_ssp','cash_usd','transfer_ssp','transfer_usd','card_ssp','card_usd','credit_ssp','credit_usd',
+  'expenses_total_ssp','expenses_total_usd','purchases_total_ssp','purchases_total_usd',
+  'invoice_count','opening_float_ssp','opening_float_usd','expected_cash_ssp','expected_cash_usd','counted_cash_ssp','counted_cash_usd','variance_ssp','variance_usd',
+  'exchange_rate',
+]);
+
+function coerceRow<T>(row: any): T {
+  if (!row || typeof row !== 'object') return row;
+  const out: any = { ...row };
+  for (const k of Object.keys(out)) {
+    if (NUMERIC_FIELDS.has(k) && out[k] !== null && out[k] !== undefined && out[k] !== '') {
+      const n = Number(out[k]);
+      if (!Number.isNaN(n)) out[k] = n;
+    }
+  }
+  return out as T;
+}
+
 async function all<T>(table: string, branch?: BranchId | 'all', orderCol?: string, asc = false): Promise<T[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let q: any = (supabase.from(table) as any).select('*');
@@ -18,13 +41,13 @@ async function all<T>(table: string, branch?: BranchId | 'all', orderCol?: strin
   if (orderCol) q = q.order(orderCol, { ascending: asc });
   const { data, error } = await q;
   if (error) throw new Error(error.message || `Failed to load ${table}`);
-  return (data || []) as T[];
+  return ((data || []) as any[]).map(coerceRow) as T[];
 }
 
 async function one<T>(table: string, id: string): Promise<T | undefined> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data } = await (supabase.from(table) as any).select('*').eq('id', id).maybeSingle();
-  return (data as T) || undefined;
+  return data ? coerceRow<T>(data) : undefined;
 }
 
 function emitChange(table: string) {
@@ -116,7 +139,7 @@ export async function getSaleItemsBySale(saleId: string): Promise<SaleItem[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase.from('sale_items') as any).select('*').eq('sale_id', saleId);
   if (error) throw new Error(error.message);
-  return (data || []) as SaleItem[];
+  return ((data || []) as any[]).map(coerceRow) as SaleItem[];
 }
 export async function getAllSaleItems(branch?: BranchId | 'all'): Promise<SaleItem[]> { return all<SaleItem>('sale_items', branch ?? 'munuki'); }
 export async function addSaleItem(data: Omit<SaleItem, 'id'>): Promise<SaleItem> { return ins('sale_items', { ...data, id: generateId() } as SaleItem); }
@@ -226,7 +249,7 @@ export async function getPurchaseItemsByPurchase(purchaseId: string): Promise<Pu
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase.from('purchase_items') as any).select('*').eq('purchase_id', purchaseId);
   if (error) throw new Error(error.message);
-  return (data || []) as PurchaseItem[];
+  return ((data || []) as any[]).map(coerceRow) as PurchaseItem[];
 }
 export async function addPurchaseItem(data: Omit<PurchaseItem, 'id'>): Promise<PurchaseItem> { return ins('purchase_items', { ...data, id: generateId() } as PurchaseItem); }
 export async function deletePurchaseItemsByPurchase(purchaseId: string): Promise<void> {
@@ -271,7 +294,7 @@ export async function getDailyCloseByDate(businessDate: string, branch?: BranchI
   const b = normalizeBranch(branch || 'munuki');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data } = await (supabase.from('daily_closes') as any).select('*').eq('branch', b).eq('business_date', businessDate).maybeSingle();
-  return (data as DailyClose) || null;
+  return data ? coerceRow<DailyClose>(data) : null;
 }
 export async function addDailyClose(data: any): Promise<DailyClose> {
   const branch = normalizeBranch((data as any).branch || 'munuki');
@@ -280,12 +303,12 @@ export async function addDailyClose(data: any): Promise<DailyClose> {
   const row: DailyClose = { ...data, id: existing?.id || dailyCloseId(branch, businessDate), created_at: existing?.created_at || now(), branch } as DailyClose;
   if (existing) {
     await upd('daily_closes', existing.id, row as any);
-    return { ...existing, ...row } as DailyClose;
+    return coerceRow<DailyClose>({ ...existing, ...row });
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: saved, error } = await (supabase.from('daily_closes') as any).upsert(row, { onConflict: 'id' }).select('*').maybeSingle();
   if (error) throw new Error(error.message);
-  return ((saved as DailyClose) || row);
+  return coerceRow<DailyClose>((saved as any) || row);
 }
 export async function updateDailyClose(id: string, data: Partial<DailyClose>): Promise<void> { await upd('daily_closes', id, data as any); }
 export async function deleteDailyClose(id: string): Promise<void> { await del('daily_closes', id); }

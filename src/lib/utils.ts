@@ -64,8 +64,9 @@ export function summarizeCashTender(sales: Sale[]): CashTenderTotals {
   };
   for (const sale of sales) {
     if (sale.payment_method !== 'cash') continue;
-    const currency = sale.currency;
-    totals.net[currency] += sale.total;
+    const currency = sale.currency as Currency;
+    if (currency !== 'USD' && currency !== 'SSP') continue;
+    totals.net[currency] += Number(sale.total) || 0;
     totals.collected[currency] += Number(sale.amount_paid) || 0;
     totals.change[currency] += Number(sale.change_due) || 0;
   }
