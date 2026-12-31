@@ -17,10 +17,31 @@ const roleHome: Record<string, string> = {
  */
 const ATTENDANT_PATHS = ['/pos', '/expenses', '/daily-close'];
 
+const IDLE_MS = 3 * 60 * 1000;
+
 export function AuthGuard({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: string[] }) {
-  const { isAuthenticated, user, hasHydrated } = useAuthStore();
+  const { isAuthenticated, user, hasHydrated, logout } = useAuthStore();
   const router = useRouter();
   const pathname = usePathname();
+
+  useEffect(() => {
+    if (!hasHydrated || !isAuthenticated) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        logout();
+        router.replace('/');
+      }, IDLE_MS);
+    };
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    reset();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+    };
+  }, [hasHydrated, isAuthenticated, logout, router]);
 
   useEffect(() => {
     if (!hasHydrated) return;

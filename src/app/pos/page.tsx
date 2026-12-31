@@ -249,6 +249,13 @@ export default function POSPage() {
 
   const handlePay = async () => {
     if ((cart.length === 0 && !activeTabSale) || processing) return;
+    if (activeTabSale && user?.role !== 'owner') {
+      const creator = String((activeTabSale as any).user_id || '');
+      if (creator && creator !== staffId) {
+        alert('Only the waiter/waitress who opened this tab (or the owner) can close it.');
+        return;
+      }
+    }
     const cashShortNow = paymentMethod === 'cash' && (!amountPaid || Number(amountPaid) < (amountDue || 0));
     if (cashShortNow) return;
     setProcessing(true);
