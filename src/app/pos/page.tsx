@@ -26,7 +26,7 @@ import { seedLocalData } from '@/lib/seed-data';
 import { formatCurrency, formatCurrencyPair, convertCurrency, type Currency } from '@/lib/utils';
 import {
   RECEIPT_BRAND, RECEIPT_CUT_FEED, RECEIPT_PRINT_CSS, RECEIPT_TOP_LEAD,
-  printWindowWithImages, receiptHeaderBlock, receiptStoreLine,
+  printWindowWithImages, receiptStoreLine,
 } from '@/lib/utils';
 import {
   escPosSupported, preparePaperCut, sendPaperCutWithRetry, sendTopFeed,
@@ -377,8 +377,7 @@ export default function POSPage() {
     };
 
     let receipt = '';
-    receipt += center('MUNUKI LINK BAR', W) + '\n';
-    receipt += hr + '\n';
+    receipt += center('Munuki Link Bar', W) + '\n';
     receipt += center('Thank you for coming to Munuki Link Bar', W) + '\n';
     receipt += centerBlock(addr) + '\n';
     if (phone) receipt += center(`Tel: ${phone}`, W) + '\n';
@@ -427,7 +426,7 @@ export default function POSPage() {
     }
     receipt += hr + '\n';
     receipt += center('Powered by Cyberville Bar POS', W) + '\n';
-    receipt += center('Cyberville: 0922734334 | +211 928 000 601', W) + '\n';
+    receipt += center('Tel: 0922734334 / +211 928 000 601', W) + '\n';
 
     const printWin = window.open('', '_blank', 'width=280,height=480');
     if (!printWin) return;
@@ -435,7 +434,6 @@ export default function POSPage() {
 <html><head><title>Receipt</title>
 <style>${RECEIPT_PRINT_CSS}</style></head><body>
 ${RECEIPT_TOP_LEAD}
-${receiptHeaderBlock(settings.legalName || settings.storeName)}
 <pre>${receipt}</pre>
 ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
 </body></html>`);
@@ -1403,10 +1401,9 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                       </div>
                     </div>
                   )}
-                  <div className="border-t border-dashed border-gray-300 mt-3 pt-3 text-center">
+                  <div className="border-t border-dashed border-gray-400 mt-3 pt-3 text-center">
                     <div className="text-[10px] font-semibold text-gray-700">Powered by Cyberville Bar POS</div>
-                    <div className="text-[9px] text-gray-500 mt-1">Cyberville: 0922734334 | +211 928 000 601</div>
-                    <div className="text-[9px] text-gray-400 mt-2">- - -  ✂  - - -</div>
+                    <div className="text-[10px] text-gray-600 mt-1">Tel: 0922734334 / +211 928 000 601</div>
                   </div>
                 </div>
               </div>
