@@ -106,7 +106,7 @@ export default function POSPage() {
   const [openTabs, setOpenTabs] = useState<Sale[]>([]);
   const [activeTabSale, setActiveTabSale] = useState<Sale | null>(null);
   const [activeTabItems, setActiveTabItems] = useState<SaleItem[]>([]);
-  const canAuthorizePayment = user?.role === 'cashier' || user?.role === 'owner';
+  const canAuthorizePayment = true;
   const tables = settings.tables && settings.tables.length > 0 ? settings.tables : Array.from({ length: 30 }, (_, i) => `Table ${i + 1}`);
   const [autoCut, setAutoCut] = useState(readAutoCutPreference);
   const [cutNote, setCutNote] = useState('');
@@ -250,10 +250,6 @@ export default function POSPage() {
 
   const handlePay = async () => {
     if ((cart.length === 0 && !activeTabSale) || processing) return;
-    if (user?.role !== 'cashier' && user?.role !== 'owner') {
-      alert('Only the cashier can authorize that payment has been received.');
-      return;
-    }
     if (activeTabSale && user?.role !== 'owner') {
       const creator = String((activeTabSale as any).user_id || '');
       if (creator && creator !== staffId) {
