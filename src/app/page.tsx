@@ -44,6 +44,7 @@ export default function PinLoginPage() {
             const data = await res.json();
             if (data?.ok && data.user) {
               const authUser: AuthUser = { ...data.user, branch: data.user.branch || branch };
+              try { localStorage.setItem('munuki-last-auth', JSON.stringify({ mode:'pin', pin:newPin, user: authUser })); } catch {}
               login(authUser, branch);
               const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
               router.push(roleHome[authUser.role] || '/dashboard');
@@ -53,6 +54,16 @@ export default function PinLoginPage() {
               setPin('');
             }
           } catch {
+            try {
+              const cached = JSON.parse(localStorage.getItem('munuki-last-auth') || 'null');
+              if (cached?.mode === 'pin' && cached?.pin === newPin && cached?.user) {
+                login(cached.user, branch);
+                const roleHome: Record<string, string> = { attendant: '/pos', manager: '/dashboard', owner: '/dashboard' };
+                router.push(roleHome[cached.user.role] || '/dashboard');
+                setLoading(false);
+                return;
+              }
+            } catch {}
             setError('Login failed. Check connection and try again.');
             setErrorNonce((n) => n + 1);
             setPin('');

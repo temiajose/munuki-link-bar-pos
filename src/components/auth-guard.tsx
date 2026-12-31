@@ -30,6 +30,7 @@ export function AuthGuard({ children, allowedRoles }: { children: React.ReactNod
     const reset = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) { reset(); return; }
         logout();
         router.replace('/');
       }, IDLE_MS);

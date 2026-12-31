@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
-import { flushOutbox } from '@/lib/offline-db';
+import { flushOutbox, getAllProducts, getOpenTabs, getAllExpenses } from '@/lib/offline-db';
 
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
@@ -11,6 +11,8 @@ export function useSync() {
     setLastSyncError(null);
     try {
       const flushed = await flushOutbox();
+      // Pre-cache key data for offline use
+      await Promise.allSettled([getAllProducts(), getOpenTabs(), getAllExpenses()]);
       return { online: typeof navigator === 'undefined' ? true : navigator.onLine, error: null as string | null, flushed };
     } catch (e: any) {
       const msg = e?.message || 'Sync failed';
