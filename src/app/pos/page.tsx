@@ -426,7 +426,6 @@ export default function POSPage() {
     }
     receipt += hr + '\n';
     receipt += center('Powered by Cyberville Bar POS', W) + '\n';
-    receipt += center('Tel: 0922734334 / +211 928 000 601', W) + '\n';
 
     const printWin = window.open('', '_blank', 'width=280,height=480');
     if (!printWin) return;
@@ -1403,7 +1402,6 @@ ${autoCutRef.current ? '' : RECEIPT_CUT_FEED}
                   )}
                   <div className="border-t border-dashed border-gray-400 mt-3 pt-3 text-center">
                     <div className="text-[10px] font-semibold text-gray-700">Powered by Cyberville Bar POS</div>
-                    <div className="text-[10px] text-gray-600 mt-1">Tel: 0922734334 / +211 928 000 601</div>
                   </div>
                 </div>
               </div>
