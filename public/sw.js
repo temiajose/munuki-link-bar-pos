@@ -1,4 +1,4 @@
-const CACHE = 'munuki-pos-v6';
+const CACHE = 'munuki-pos-v7';
 const CORE = ['/', '/pos', '/dashboard', '/inventory', '/sales', '/expenses', '/credit', '/daily-close', '/reports', '/settings', '/hr', '/audit-log', '/manifest.json'];
 
 /** Reads the whole answer before storing it, with a limit, so one slow file cannot hold up the install. */

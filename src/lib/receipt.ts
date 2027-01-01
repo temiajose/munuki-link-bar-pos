@@ -9,11 +9,11 @@ import type { Sale, SaleItem } from '@/types/database';
  * One receipt for the whole system. The till, Sales and Invoices print this
  * exact page, and the preview shows the same HTML.
  *
- * The layout is a fixed 36-column monospace grid built from text, not CSS
+ * The layout is a fixed 44-column monospace grid built from text, not CSS
  * boxes. Thermal drivers often drop borders, greys, custom font sizes and
  * @page widths, but every one of them prints spaces and fixed-width
- * characters. 36 columns at 9px Courier is ~57mm, so it fits both 58mm and
- * 80mm rolls without clipping, wrapping or wasting vertical paper.
+ * characters. 44 columns at 10px Courier is ~70mm, filling the 72mm printable
+ * width of an 80mm roll without clipping, wrapping or wasting paper.
  */
 export interface ReceiptInput {
   sale: Sale;
@@ -37,10 +37,13 @@ const plain = (n: number, c: Currency) => Number(n || 0).toLocaleString('en-US',
 export const lineName = (i: SaleItem, lookup?: ReceiptInput['productName']) =>
   i.product_name || lookup?.(i.product_id) || 'Item no longer in stock list';
 
-const W = 36;
+const W = 44;
 const RULE = '-'.repeat(W);
-const NAME_W = 13;
-const GRID_RULE = '-'.repeat(NAME_W) + '+' + '-'.repeat(3) + '+' + '-'.repeat(8) + '+' + '-'.repeat(9);
+const NAME_W = 20;
+const QTY_W = 3;
+const PRICE_W = 9;
+const AMOUNT_W = 9;
+const GRID_RULE = '-'.repeat(NAME_W) + '+' + '-'.repeat(QTY_W) + '+' + '-'.repeat(PRICE_W) + '+' + '-'.repeat(AMOUNT_W);
 
 const fit = (s: string, w: number) => s.length <= w ? s : s.slice(0, w);
 const left = (s: string, w: number) => fit(s, w).padEnd(w);
@@ -51,9 +54,9 @@ const center = (s: string) => {
   const pad = Math.floor(space / 2);
   return ' '.repeat(pad) + s + ' '.repeat(space - pad);
 };
-const field = (label: string, value: string) => left(label, 12) + right(value, W - 12);
+const field = (label: string, value: string) => left(label, 14) + right(value, W - 14);
 const row = (name: string, qty: string, price: string, amount: string) =>
-  left(name, NAME_W) + '|' + right(qty, 3) + '|' + right(price, 8) + '|' + right(amount, 9);
+  left(name, NAME_W) + '|' + right(qty, QTY_W) + '|' + right(price, PRICE_W) + '|' + right(amount, AMOUNT_W);
 const blankName = ' '.repeat(W - NAME_W);
 
 function wrap(text: string, width: number): string[] {
@@ -114,7 +117,7 @@ export function receiptText({ sale, items, settings, productName, kind = 'receip
   lines.push(GRID_RULE);
   if (sale.discount > 0) lines.push(field('Discount', `-${plain(sale.discount, c)}`));
   const count = items.reduce((n, i) => n + Number(i.quantity || 0), 0);
-  lines.push(left(`TOTAL (${count}) ${c}`, 18) + right(plain(sale.total, c), 18));
+  lines.push(left(`TOTAL (${count}) ${c}`, 22) + right(plain(sale.total, c), 22));
   lines.push(RULE);
 
   if (kind === 'bill') {
@@ -147,8 +150,8 @@ const CSS = `
 @page { size: auto; margin: 0; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { background: #fff; color: #000; }
-body { padding: 1.5mm 1mm 1mm; font-family: 'Courier New', Courier, monospace; }
-pre { font: 9px/1.22 'Courier New', Courier, monospace; color: #000; white-space: pre; }
+body { padding: 1mm 1mm 0; font-family: 'Courier New', Courier, monospace; }
+pre { font: 10px/1.2 'Courier New', Courier, monospace; color: #000; white-space: pre; }
 .cut { height: 3mm; }
 `;
 
@@ -161,7 +164,7 @@ ${cutFeed ? '<div class="cut"></div>' : ''}
 
 /** Call from a click: browsers only allow the print window and the printer port then. */
 export async function printReceipt(input: ReceiptInput, autoCut: boolean): Promise<string | null> {
-  const w = window.open('', '_blank', 'width=320,height=640');
+  const w = window.open('', '_blank', 'width=340,height=700');
   if (!w) return 'The browser blocked the print window. Allow pop-ups for this site and print again.';
   const html = receiptHtml(input, !autoCut);
   w.document.open();
