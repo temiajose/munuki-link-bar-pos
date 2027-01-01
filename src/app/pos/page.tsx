@@ -17,6 +17,7 @@ import {
   getSaleItemsBySale,
   saveSale,
   saleAction,
+  balanceLine,
   type SaleLine,
   type Settlement,
 } from '@/lib/offline-db';
@@ -229,11 +230,13 @@ export default function POSPage() {
 
   // Tabs are priced in SSP. Paying one in dollars converts each line, exactly as
   // the server does; the SSP figure used to be shown with a dollar sign.
+  // The saved lines are the source of truth - a stale sale.total from an older
+  // version must never replace or deduct from what was actually ordered.
   const tabCurrency: Currency = activeTabSale?.currency ?? 'SSP';
   const existingTabTotal = !activeTabSale ? 0
-    : tabCurrency === currency || activeTabItems.length === 0
-      ? convertCurrency(Number(activeTabSale.total), tabCurrency, currency, settings.exchangeRate)
-      : activeTabItems.reduce((sum, i) => sum + convertCurrency(i.unit_price, tabCurrency, currency, settings.exchangeRate) * i.quantity, 0);
+    : activeTabItems.length > 0
+      ? activeTabItems.reduce((sum, i) => sum + convertCurrency(Number(i.unit_price) * Number(i.quantity), tabCurrency, currency, settings.exchangeRate), 0)
+      : convertCurrency(Number(activeTabSale.total || 0), tabCurrency, currency, settings.exchangeRate);
   const amountDue = subtotal + existingTabTotal;
   const itemCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
 
@@ -246,15 +249,20 @@ export default function POSPage() {
   const changeDue = hasTender ? Math.round((paidAmount - amountDue) * 100) / 100 : 0;
   const cashShort = paymentMethod === 'cash' && (!hasTender || paidAmount < amountDue);
 
-  const cartLines = (to: Currency): SaleLine[] => cart.map((item) => ({
-    id: generateId(),
-    product_id: item.product.id,
-    variant_id: item.variant?.id ?? null,
-    product_name: item.product.name,
-    variant_label: item.variant ? variantLabel(item.variant) || null : null,
-    quantity: item.quantity,
-    unit_price: cartItemConvertedPrice(item, to, settings.exchangeRate),
-  }));
+  const cartLines = (to: Currency): SaleLine[] => {
+    const base = shopNow().getTime();
+    return cart.map((item, idx) => ({
+      id: generateId(),
+      product_id: item.product.id,
+      variant_id: item.variant?.id ?? null,
+      product_name: item.product.name,
+      variant_label: item.variant ? variantLabel(item.variant) || null : null,
+      quantity: item.quantity,
+      unit_price: cartItemConvertedPrice(item, to, settings.exchangeRate),
+      // Distinct increasing timestamps keep the printed lines in entry order.
+      created_at: new Date(base + idx).toISOString(),
+    }));
+  };
 
   const newSale = (prefix: string, in_: Currency): Sale => ({
     id: generateId(),
@@ -579,9 +587,19 @@ export default function POSPage() {
     setSelectedTable(tableName);
     const freshTabs = await getOpenTabs(branch);
     setOpenTabs(freshTabs);
-    const existing = freshTabs.find((t) => t.table_name === tableName);
-    setActiveTabSale(existing ?? null);
-    setActiveTabItems(existing ? await getSaleItemsBySale(existing.id) : []);
+    const existing = freshTabs.find((t) => t.table_name === tableName) ?? null;
+    let items = existing ? await getSaleItemsBySale(existing.id) : [];
+    // A tab from an older version may have a total but no lines. Turn that
+    // money into its first line before anything else is added or paid, so the
+    // tab, its total and its receipt all agree.
+    if (existing && items.length === 0 && Number(existing.total) > 0) {
+      const saved = await saveSale(existing, [balanceLine(existing)]);
+      items = saved.items;
+      setActiveTabSale(saved.sale);
+    } else {
+      setActiveTabSale(existing);
+    }
+    setActiveTabItems(items);
   };
 
   const openTable = async (tableName: string) => {

@@ -126,21 +126,28 @@ export function printWindowWithImages(win: Window | null, onPrinted?: () => void
     printed = true;
     firePrinted();
   };
-  win.addEventListener('afterprint', markPrinted, { once: true });
+  win.addEventListener('afterprint', () => {
+    markPrinted();
+    try { win.close(); } catch { /* already closed */ }
+  }, { once: true });
   // Safety net: thermal jobs are quick, so a late timer still beats no cut.
   setTimeout(markPrinted, 6000);
   let fired = false;
   const go = () => {
     if (fired) return;
     fired = true;
-    win.focus();
-    win.print();
-    setTimeout(() => win.close(), 300);
+    // Wait for two paints so the inline print stylesheet is definitely applied.
+    // Closing the window shortly after print() can cancel the spool on some
+    // browsers, so it is closed from afterprint instead.
+    const raf = win.requestAnimationFrame || requestAnimationFrame;
+    raf(() => raf(() => {
+      try { win.focus(); win.print(); } catch { /* print cancelled */ }
+    }));
   };
   const imgs = Array.from(win.document.images);
   const pending = imgs.filter((img) => !img.complete).length;
   if (pending === 0) {
-    setTimeout(go, 150);
+    go();
     return;
   }
   let settled = 0;

@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { v5 as uuidv5 } from 'uuid';
 import { getSql, ensureSchema } from '@/lib/neon';
 import { fail, json, serverError } from '@/lib/server/http';
 import { audit } from '@/lib/server/audit';
@@ -10,9 +11,15 @@ export const dynamic = 'force-dynamic';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const METHODS = ['cash', 'card', 'transfer', 'credit'];
 
+/** Synthetic line that carries forward money from a tab saved without item lines. */
+const BALANCE_PRODUCT_ID = '00000000-0000-4000-8000-0000000000b4';
+const BALANCE_ID_NAMESPACE = 'a0000000-0000-4000-8000-0000000000b5';
+const balanceLineId = (saleId: string) => uuidv5(`tab-balance:${saleId}`, BALANCE_ID_NAMESPACE);
+
 interface Line {
   id: string; product_id: string; variant_id?: string | null; product_name: string;
   variant_label?: string | null; quantity: number; unit_price: number;
+  created_at?: string;
 }
 
 /**
@@ -46,7 +53,9 @@ const logMoves = (sign: 1 | -1, reason: string, ref: string, who: string) => `
 async function load(id: string) {
   const sql = getSql();
   const [sale] = await sql.query(`SELECT * FROM sales WHERE id = $1`, [id]) as Record<string, unknown>[];
-  const items = await sql.query(`SELECT * FROM sale_items WHERE sale_id = $1 ORDER BY created_at, id`, [id]);
+  const items = await sql.query(
+    `SELECT * FROM sale_items WHERE sale_id = $1
+     ORDER BY CASE WHEN product_id = $2 THEN 0 ELSE 1 END, created_at, id`, [id, BALANCE_PRODUCT_ID]);
   return { sale, items };
 }
 
@@ -94,8 +103,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const existing = (await sql.query(`SELECT status, currency, settle_id FROM sales WHERE id = $1`, [sale.id]) as unknown as
-        { status: string; currency: string; settle_id: string | null }[])[0];
+      const existing = (await sql.query(`SELECT status, currency, settle_id, total, discount FROM sales WHERE id = $1`, [sale.id]) as unknown as
+        { status: string; currency: string; settle_id: string | null; total: number; discount: number }[])[0];
       if (!existing && items.length === 0 && !body.legacy) return fail('Add at least one item first.', 422);
 
       if (existing && existing.status !== 'open') {
@@ -107,6 +116,26 @@ export async function POST(req: NextRequest) {
         return fail('This tab was already closed on another till.', 409, 'TAB_CLOSED');
       }
 
+      // Older versions saved a tab total without its lines. Materialise that
+      // money as a first line instead of letting the recomputation below wipe
+      // it the moment a new item or payment is saved on the tab.
+      const extra: Line[] = [];
+      if (existing && existing.status === 'open' && Number(existing.total) > 0) {
+        const [sumRow] = await sql.query(
+          `SELECT coalesce(sum(total), 0) AS sum FROM sale_items WHERE sale_id = $1`, [sale.id]) as unknown as { sum: number }[];
+        const gap = Math.round((Number(existing.total) - Number(sumRow?.sum || 0)) * 100) / 100;
+        const cid = balanceLineId(sale.id);
+        const knownCarry = await sql.query(`SELECT 1 FROM sale_items WHERE id = $1`, [cid]);
+        if (gap > 0.009 && !knownCarry.length && !items.some((i) => i.id === cid)) {
+          extra.push({
+            id: cid, product_id: BALANCE_PRODUCT_ID, variant_id: null,
+            product_name: 'Previous tab balance', variant_label: null, quantity: 1, unit_price: gap,
+            created_at: sale.created_at || new Date().toISOString(),
+          });
+        }
+      }
+      const allItems = [...extra, ...items];
+
       const rate = Number(settle?.exchange_rate) || 0;
       if (settle) {
         const from = existing?.currency || sale.currency || 'SSP';
@@ -115,11 +144,11 @@ export async function POST(req: NextRequest) {
           // The total is worked out here, from the lines, not taken from the till.
           const [before] = await sql.query(
             `SELECT coalesce(json_agg(json_build_object('q', quantity, 'p', unit_price)), '[]') AS lines
-             FROM sale_items WHERE sale_id = $1 AND NOT (id = ANY($2::uuid[]))`, [sale.id, items.map((i) => i.id)]) as unknown as
+             FROM sale_items WHERE sale_id = $1 AND NOT (id = ANY($2::uuid[]))`, [sale.id, allItems.map((i) => i.id)]) as unknown as
             { lines: { q: number; p: number }[] }[];
           const conv = (p: number) => from === settle.currency ? p
             : settle.currency === 'USD' ? Math.round((p / rate) * 100) / 100 : Math.round(p * rate);
-          const due = [...before.lines, ...items.map((i) => ({ q: i.quantity, p: i.unit_price }))]
+          const due = [...before.lines, ...allItems.map((i) => ({ q: i.quantity, p: i.unit_price }))]
             .reduce((t, l) => t + conv(Number(l.p)) * l.q, 0);
           if (Number(settle.amount_paid) + 0.009 < due) return fail('The amount received is less than the total.', 422);
         }
@@ -134,18 +163,19 @@ export async function POST(req: NextRequest) {
         [sale.id, sale.invoice_number, owner, sale.staff_name || s.name, body.legacy ? Number(sale.total) || 0 : 0,
           sale.currency === 'USD' ? 'USD' : 'SSP', body.legacy && sale.status === 'completed' ? 'completed' : 'open',
           sale.notes || null, sale.table_name || null, sale.created_at || new Date().toISOString()]));
-      if (items.length) {
+      if (allItems.length) {
         q.push(sql.query(
-          `WITH src AS (
-             INSERT INTO sale_items (id, sale_id, product_id, variant_id, product_name, variant_label, quantity, unit_price, total)
-             SELECT x.id, $1, x.product_id, x.variant_id, x.product_name, x.variant_label, x.quantity, x.unit_price, x.quantity * x.unit_price
+          `WITH inserted AS (
+             INSERT INTO sale_items (id, sale_id, product_id, variant_id, product_name, variant_label, quantity, unit_price, total, created_at)
+             SELECT x.id, $1, x.product_id, x.variant_id, x.product_name, x.variant_label, x.quantity, x.unit_price, x.quantity * x.unit_price,
+               LEAST(COALESCE(x.created_at::timestamptz, now()), now())
              FROM jsonb_to_recordset($2::jsonb) AS x(id uuid, product_id uuid, variant_id text, product_name text,
-               variant_label text, quantity int, unit_price numeric)
+               variant_label text, quantity int, unit_price numeric, created_at text)
              WHERE EXISTS (SELECT 1 FROM sales WHERE id = $1 AND status = 'open')
              ON CONFLICT (id) DO NOTHING
              RETURNING product_id, variant_id, quantity
-           ), ${moveStock(-1)} ${logMoves(-1, `'sale'`, '$3', '$4')}`,
-          [sale.id, JSON.stringify(items), sale.invoice_number, sale.staff_name || s.name]));
+           ), src AS (SELECT * FROM inserted WHERE product_id <> $5), ${moveStock(-1)} ${logMoves(-1, `'sale'`, '$3', '$4')}`,
+          [sale.id, JSON.stringify(allItems), sale.invoice_number, sale.staff_name || s.name, BALANCE_PRODUCT_ID]));
       }
       if (settle && rate > 0) {
         q.push(sql.query(

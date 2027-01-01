@@ -11,8 +11,13 @@ import { normalizeBranch, type BranchId } from '@/lib/branches';
 import { v5 as uuidv5 } from 'uuid';
 
 const DAILY_CLOSE_NAMESPACE = 'a0000000-0000-4000-8000-0000000000cc';
+const BALANCE_ID_NAMESPACE = 'a0000000-0000-4000-8000-0000000000b5';
+const BALANCE_PRODUCT_ID = '00000000-0000-4000-8000-0000000000b4';
 function dailyCloseId(branch: BranchId, businessDate: string): string {
   return uuidv5(`munuki-link-bar-pos:daily-close:${branch}:${businessDate}`, DAILY_CLOSE_NAMESPACE);
+}
+function balanceLineId(saleId: string): string {
+  return uuidv5(`tab-balance:${saleId}`, BALANCE_ID_NAMESPACE);
 }
 const now = () => shopNow().toISOString();
 
@@ -399,18 +404,36 @@ export async function deleteCustomer(id: string): Promise<void> { await del('cus
 export async function getAllSales(_branch?: BranchId | 'all'): Promise<Sale[]> {
   return all<Sale>('sales', 'created_at');
 }
+/** Exactly the rows of a sale, in print order: balance first, then entry order. */
+function sortSaleItems(items: SaleItem[]): SaleItem[] {
+  return [...items].sort((a, b) => {
+    const ab = a.product_id === BALANCE_PRODUCT_ID ? 0 : 1;
+    const bb = b.product_id === BALANCE_PRODUCT_ID ? 0 : 1;
+    if (ab !== bb) return ab - bb;
+    return String((a as any).created_at || '').localeCompare(String((b as any).created_at || '')) || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+/** Replace, never merge: stale rows left by older versions corrupt totals and receipts. */
+async function replaceLocalItems(saleId: string, items: SaleItem[]): Promise<void> {
+  await db.transaction('rw', db.saleItems, async () => {
+    await db.saleItems.where('sale_id').equals(saleId).delete();
+    if (items.length) await db.saleItems.bulkPut(items);
+  }).catch(() => undefined);
+}
+
 export async function getSaleItemsBySale(saleId: string): Promise<SaleItem[]> {
   const offline = knownOffline();
   if (state.pending && !offline) await flushOutbox();
   const { data, error, status } = offline ? UNREACHABLE : await supabase.from('sale_items').select('*').eq('sale_id', saleId) as Result;
   if (!offline) noteAnswer(status);
   const local = await readCache<SaleItem>('sale_items', (r) => r.sale_id === saleId);
-  if (error) return local;
+  if (error) return sortSaleItems(local);
   const rows = ((data || []) as any[]).map(coerceRow) as SaleItem[];
   const { keep, gone } = await unsentIds('sale_items').catch(() => ({ keep: new Set<string>(), gone: new Set<string>() }));
   const have = new Set(rows.map((r) => r.id));
-  const merged = [...rows.filter((r) => !gone.has(r.id)), ...local.filter((r) => keep.has(r.id) && !have.has(r.id))];
-  await db.saleItems.bulkPut(merged).catch(() => undefined);
+  const merged = sortSaleItems([...rows.filter((r) => !gone.has(r.id)), ...local.filter((r) => keep.has(r.id) && !have.has(r.id))]);
+  await replaceLocalItems(saleId, merged);
   return merged;
 }
 export async function getAllSaleItems(_branch?: BranchId | 'all'): Promise<SaleItem[]> { return all<SaleItem>('sale_items'); }
@@ -436,7 +459,17 @@ export async function getOpenTabs(_branch?: BranchId | 'all'): Promise<Sale[]> {
 export interface SaleLine {
   id: string; product_id: string; variant_id: string | null; product_name: string;
   variant_label: string | null; quantity: number; unit_price: number;
+  created_at?: string;
 }
+export function balanceLine(sale: Sale): SaleLine {
+  return {
+    id: balanceLineId(sale.id), product_id: BALANCE_PRODUCT_ID, variant_id: null,
+    product_name: 'Previous tab balance', variant_label: null, quantity: 1,
+    unit_price: Math.round(Number(sale.total || 0) * 100) / 100,
+    created_at: sale.created_at || now(),
+  };
+}
+
 export interface Settlement {
   id: string; payment_method: Sale['payment_method']; currency: 'SSP' | 'USD'; exchange_rate: number;
   amount_paid: number | null; customer_name: string | null; paid_at: string;
@@ -446,24 +479,30 @@ export interface SavedSale { sale: Sale; items: SaleItem[]; queued: boolean }
 /** What the server will store, worked out here so the till can show and print it offline. */
 async function applyLocally(sale: Sale, lines: SaleLine[], settle?: Settlement): Promise<{ sale: Sale; items: SaleItem[] }> {
   const before = await readCache<SaleItem>('sale_items', (r) => r.sale_id === sale.id);
-  // A tab opened on another till may have lines this device never saw. The
-  // tab's own total is the truth then, not the sum of what is here.
-  const beforeSum = before.reduce((t, i) => t + i.total, 0);
-  const unseen = Number(sale.total || 0) - beforeSum;
-  let items = [
-    ...before,
-    ...lines.map((l) => ({ ...l, sale_id: sale.id, discount: 0, total: l.unit_price * l.quantity, created_at: now() }) as SaleItem),
-  ];
+  // Money from a tab saved by an older version without its lines is carried
+  // forward as a real line. It is never added or subtracted as a fudge factor
+  // on top of the items, which is what made totals jump when new items arrived.
+  const beforeSum = before.reduce((t, i) => t + Number(i.total || 0), 0);
+  const carryGap = Math.round((Number(sale.total || 0) - beforeSum) * 100) / 100;
+  const cid = balanceLineId(sale.id);
+  const carry: SaleItem[] = carryGap > 1 && !before.some((i) => i.id === cid) ? [{
+    id: cid, sale_id: sale.id, product_id: BALANCE_PRODUCT_ID, variant_id: null,
+    product_name: 'Previous tab balance', variant_label: null, quantity: 1,
+    unit_price: carryGap, total: carryGap, discount: 0, created_at: sale.created_at || now(),
+  } as SaleItem] : [];
+  const incoming = lines.map((l, idx) => ({
+    ...l, sale_id: sale.id, discount: 0, total: l.unit_price * l.quantity,
+    created_at: l.created_at || new Date(shopNow().getTime() + idx).toISOString(),
+  }) as SaleItem);
+  let items = [...before, ...carry, ...incoming];
   if (settle && settle.currency !== sale.currency) {
     items = items.map((i) => {
       const unit_price = convertCurrency(i.unit_price, sale.currency, settle.currency, settle.exchange_rate);
       return { ...i, unit_price, total: unit_price * i.quantity };
     });
   }
-  const itemsTotal = items.reduce((t, i) => t + i.total, 0);
-  // Only carry unseen when closing with no new lines; when adding lines trust the actual items.
-  const carryUnseen = lines.length === 0 && Math.abs(unseen) > 1;
-  const total = itemsTotal + (carryUnseen ? (settle && settle.currency !== sale.currency ? convertCurrency(unseen, sale.currency, settle.currency, settle.exchange_rate) : unseen) : 0);
+  items = sortSaleItems(items);
+  const total = items.reduce((t, i) => t + Number(i.total || 0), 0);
   const next: Sale = {
     ...sale, subtotal: total, total,
     ...(settle ? {
@@ -473,8 +512,9 @@ async function applyLocally(sale: Sale, lines: SaleLine[], settle?: Settlement):
   };
   await db.transaction('rw', db.sales, db.saleItems, db.products, async () => {
     await db.sales.put(next);
+    await db.saleItems.where('sale_id').equals(sale.id).delete();
     await db.saleItems.bulkPut(items);
-    await addLocalStock(lines.map((l) => ({ ...l, quantity: -l.quantity })));
+    await addLocalStock(lines.filter((l) => l.product_id !== BALANCE_PRODUCT_ID).map((l) => ({ ...l, quantity: -l.quantity })));
   });
   return { sale: next, items };
 }
@@ -495,8 +535,9 @@ export async function saveSale(sale: Sale, lines: SaleLine[], settle?: Settlemen
   const { data, error, status } = waiting ? { data: null, error: { message: '' } as { message: string; code?: string }, status: 0 } : await callApi('/api/sales', payload);
   if (!waiting) noteAnswer(status);
   if (!error) {
-    const saved = { sale: coerceRow<Sale>(data.sale), items: (data.items as any[]).map(coerceRow) as SaleItem[] };
-    await Promise.all([db.sales.put(saved.sale), db.saleItems.bulkPut(saved.items)]).catch(() => undefined);
+    const saved = { sale: coerceRow<Sale>(data.sale), items: sortSaleItems((data.items as any[]).map(coerceRow) as SaleItem[]) };
+    await db.sales.put(saved.sale).catch(() => undefined);
+    await replaceLocalItems(saved.sale.id, saved.items);
     emitChange(['sales', 'sale_items', 'products']);
     return { ...saved, queued: false };
   }
