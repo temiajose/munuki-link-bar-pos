@@ -33,27 +33,30 @@ export const lineName = (i: SaleItem, lookup?: ReceiptInput['productName']) =>
 const CSS = `
 @page { size: 72mm auto; margin: 0; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
-body { width: 72mm; padding: 4mm 1.5mm 2mm; background: #fff; color: #000; font: 600 11px/1.3 Arial, Helvetica, sans-serif; }
-h1 { font-size: 19px; font-weight: 800; text-align: center; line-height: 1.15; text-transform: uppercase; }
-.c { text-align: center; }
-.kind { margin: 2mm 0; padding: 1mm 0; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; text-align: center; font-size: 13px; font-weight: 800; }
-.meta { width: 100%; border-collapse: collapse; margin-bottom: 2mm; }
-.meta td { padding: .3mm 0; vertical-align: top; }
-.meta td + td { text-align: right; }
-.items { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.items th, .items td { border: 1px solid #000; padding: 1mm; vertical-align: top; }
-.items th { font-weight: 800; text-align: left; }
-.items .q { width: 9mm; text-align: center; }
-.items .p { width: 14.5mm; text-align: right; }
+html, body { width: 72mm; background: #fff; color: #000; }
+body { padding: 2mm 2mm 1mm; font: 500 10px/1.25 Arial, Helvetica, sans-serif; }
+h1 { font-size: 16px; font-weight: 800; text-align: center; line-height: 1.1; margin-bottom: 0.5mm; }
+.c { text-align: center; font-size: 9px; line-height: 1.3; }
+.kind { margin: 1.5mm 0; padding: 1mm 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; text-align: center; font-size: 11px; font-weight: 800; letter-spacing: 0.5px; }
+.meta { width: 100%; border-collapse: collapse; margin: 1mm 0 1.5mm; font-size: 9px; }
+.meta td { padding: 0.4mm 0; vertical-align: top; }
+.meta td:first-child { color: #222; width: 22mm; }
+.meta td + td { text-align: right; font-weight: 600; }
+.items { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9px; }
+.items th, .items td { padding: 0.8mm 0.5mm; vertical-align: top; }
+.items th { font-weight: 700; text-align: left; border-bottom: 1px solid #000; border-top: 1px solid #000; }
+.items td { border-bottom: 1px dotted #666; }
+.items .q { width: 8mm; text-align: center; }
+.items .p { width: 15mm; text-align: right; }
 .items .a { width: 17mm; text-align: right; }
 .items td.n { overflow-wrap: anywhere; }
-.items td.p, .items td.a { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.items tfoot td { font-size: 14px; font-weight: 800; border-top-width: 2px; }
+.items td.p, .items td.a, .items th.p, .items th.a { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.items tfoot td { font-weight: 800; border-bottom: none; border-top: 1px solid #000; padding-top: 1mm; }
 .items tr { break-inside: avoid; }
-.note { border: 1px dashed #000; padding: 1.5mm; margin-top: 2mm; }
-pre { margin-top: 2mm; font: 600 8.6px/1.3 'Courier New', monospace; white-space: pre; }
-.foot { margin-top: 3mm; text-align: center; }
-.cut { height: 14mm; }
+.note { border: 1px dashed #000; padding: 1.5mm; margin-top: 2mm; font-size: 9px; }
+pre { margin-top: 2mm; font: 500 8px/1.25 'Courier New', monospace; white-space: pre-wrap; word-break: break-word; }
+.foot { margin-top: 2mm; text-align: center; font-size: 9px; line-height: 1.4; }
+.cut { height: 4mm; }
 `;
 
 export function receiptHtml({ sale, items, settings, productName, kind = 'receipt' }: ReceiptInput, cutFeed = false): string {
