@@ -105,12 +105,16 @@ ${cutFeed ? '<div class="cut"></div>' : ''}
 
 /** Call from a click: browsers only allow the print window and the printer port then. */
 export async function printReceipt(input: ReceiptInput, autoCut: boolean): Promise<string | null> {
-  const w = window.open('', '_blank', 'width=320,height=640');
+  const w = window.open('', '_blank', 'width=360,height=640');
   if (!w) return 'The browser blocked the print window. Allow pop-ups for this site and print again.';
-  w.document.write(receiptHtml(input, !autoCut));
+  const html = receiptHtml(input, !autoCut);
+  w.document.open();
+  w.document.write(html);
   w.document.close();
   // Fed in the printer's own units, so the header clears the edge it cannot print on.
   if (autoCut && await preparePaperCut()) await sendTopFeed();
+  // Give the browser a moment to apply styles before printing.
+  await new Promise((r) => setTimeout(r, 250));
   printWindowWithImages(w, () => { if (autoCut) void sendPaperCutWithRetry(); });
   return null;
 }
