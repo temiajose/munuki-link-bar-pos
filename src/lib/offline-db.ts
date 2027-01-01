@@ -448,7 +448,8 @@ async function applyLocally(sale: Sale, lines: SaleLine[], settle?: Settlement):
   const before = await readCache<SaleItem>('sale_items', (r) => r.sale_id === sale.id);
   // A tab opened on another till may have lines this device never saw. The
   // tab's own total is the truth then, not the sum of what is here.
-  const unseen = Number(sale.total || 0) - before.reduce((t, i) => t + i.total, 0);
+  const beforeSum = before.reduce((t, i) => t + i.total, 0);
+  const unseen = Number(sale.total || 0) - beforeSum;
   let items = [
     ...before,
     ...lines.map((l) => ({ ...l, sale_id: sale.id, discount: 0, total: l.unit_price * l.quantity, created_at: now() }) as SaleItem),
@@ -459,8 +460,10 @@ async function applyLocally(sale: Sale, lines: SaleLine[], settle?: Settlement):
       return { ...i, unit_price, total: unit_price * i.quantity };
     });
   }
-  const total = items.reduce((t, i) => t + i.total, 0)
-    + (Math.abs(unseen) < 1 ? 0 : settle ? convertCurrency(unseen, sale.currency, settle.currency, settle.exchange_rate) : unseen);
+  const itemsTotal = items.reduce((t, i) => t + i.total, 0);
+  // Only carry unseen when closing with no new lines; when adding lines trust the actual items.
+  const carryUnseen = lines.length === 0 && Math.abs(unseen) > 1;
+  const total = itemsTotal + (carryUnseen ? (settle && settle.currency !== sale.currency ? convertCurrency(unseen, sale.currency, settle.currency, settle.exchange_rate) : unseen) : 0);
   const next: Sale = {
     ...sale, subtotal: total, total,
     ...(settle ? {
